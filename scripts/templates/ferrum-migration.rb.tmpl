@@ -42,17 +42,20 @@ class FerrumMigration < Formula
           routes:
             - name: example-route
               paths:
-                - /example
+                - /example/
     EOS
     system bin/"ferrum-migrate", "convert", "kong.yaml", "--from", "kong", "--out", "out"
     resources = (testpath/"out/resources.yaml").read
     assert_match "listen_path: /example", resources
     assert_match "backend_host: 127.0.0.1", resources
+    assert_match "backend_port: 8080", resources
     assert_path_exists testpath/"out/ferrum.conf"
+    assert_path_exists testpath/"out/ferrum.env"
     assert_path_exists testpath/"out/migration-report.json"
 
-    # Fail closed: a plugin the tool cannot reproduce must refuse the route
-    # (exit 4, review required) instead of silently dropping the control.
+    # Fail closed: a plugin the tool cannot reproduce must not be dropped
+    # silently. The route is refused (exit 4, review required) and replaced by
+    # a 503 termination placeholder that never reaches the real backend.
     (testpath/"kong-unsafe.yaml").write <<~EOS
       _format_version: "3.0"
       services:
@@ -61,12 +64,16 @@ class FerrumMigration < Formula
           routes:
             - name: guarded-route
               paths:
-                - /guarded
+                - /guarded/
           plugins:
             - name: homebrew-test-unknown-auth-plugin
     EOS
     shell_output("#{bin}/ferrum-migrate convert kong-unsafe.yaml --from kong --out out-unsafe 2>&1", 4)
-    unsafe = testpath/"out-unsafe/resources.yaml"
-    refute_match "listen_path: /guarded", unsafe.read if unsafe.exist?
+    unsafe = (testpath/"out-unsafe/resources.yaml").read
+    assert_match "ferrum-migration/status: refused", unsafe
+    assert_match "backend_host: ferrum-migration-refused.invalid", unsafe
+    refute_match "backend_host: 127.0.0.1", unsafe
+    report = JSON.parse((testpath/"out-unsafe/migration-report.json").read)
+    assert_includes report["caveats"].map { |c| c["code"] }, "route-refused"
   end
 end
