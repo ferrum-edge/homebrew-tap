@@ -71,9 +71,13 @@ jobs:
       - uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # 2026.11.30.1
       # The Intel macOS image ships a python.org Python whose /usr/local/bin
       # symlinks block `brew link python@3.13`. Runner hygiene only.
-      - name: Remove the runner image's python.org symlinks
+      - name: Clear the Intel runner image's conflicting links
         if: runner.os == 'macOS' && runner.arch == 'X64'
-        run: find /usr/local/bin -maxdepth 1 -lname '*/Library/Frameworks/Python.framework/*' -print -delete
+        run: |
+          find /usr/local/bin -maxdepth 1 -lname '*/Library/Frameworks/Python.framework/*' -print -delete
+          # The image also links an old openssl@1.1 over /usr/local/bin/openssl,
+          # which blocks linking openssl@3.
+          if brew list --versions openssl@1.1 >/dev/null; then brew unlink openssl@1.1; fi
       - name: Build bottle
         env:
           FORMULA: ${{ inputs.formula }}
@@ -121,9 +125,13 @@ jobs:
           path: bottles
       # The Intel macOS image ships a python.org Python whose /usr/local/bin
       # symlinks block `brew link python@3.13`. Runner hygiene only.
-      - name: Remove the runner image's python.org symlinks
+      - name: Clear the Intel runner image's conflicting links
         if: runner.os == 'macOS' && runner.arch == 'X64'
-        run: find /usr/local/bin -maxdepth 1 -lname '*/Library/Frameworks/Python.framework/*' -print -delete
+        run: |
+          find /usr/local/bin -maxdepth 1 -lname '*/Library/Frameworks/Python.framework/*' -print -delete
+          # The image also links an old openssl@1.1 over /usr/local/bin/openssl,
+          # which blocks linking openssl@3.
+          if brew list --versions openssl@1.1 >/dev/null; then brew unlink openssl@1.1; fi
       - name: Pour the bottle on a runner that never built it, then test
         env:
           FORMULA: ${{ inputs.formula }}

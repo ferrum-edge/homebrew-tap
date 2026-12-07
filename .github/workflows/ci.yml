@@ -154,9 +154,13 @@ jobs:
       # The Intel macOS image ships a python.org Python whose /usr/local/bin
       # symlinks block `brew link python@3.13` (Homebrew shares /usr/local on
       # Intel). Runner hygiene only; nothing a user's Mac needs.
-      - name: Remove the runner image's python.org symlinks
+      - name: Clear the Intel runner image's conflicting links
         if: runner.os == 'macOS' && runner.arch == 'X64'
-        run: find /usr/local/bin -maxdepth 1 -lname '*/Library/Frameworks/Python.framework/*' -print -delete
+        run: |
+          find /usr/local/bin -maxdepth 1 -lname '*/Library/Frameworks/Python.framework/*' -print -delete
+          # The image also links an old openssl@1.1 over /usr/local/bin/openssl,
+          # which blocks linking openssl@3.
+          if brew list --versions openssl@1.1 >/dev/null; then brew unlink openssl@1.1; fi
 
       - name: Install, test, upgrade and uninstall
         env:
