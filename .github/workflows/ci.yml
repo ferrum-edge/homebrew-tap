@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       formulae:
-        description: Space-separated formulae to install (default: changed formulae, or all on main)
+        description: "Space-separated formulae to install (default: changed formulae, or all on main)"
         required: false
         default: ""
   schedule:
@@ -50,6 +50,12 @@ jobs:
       - name: Trust this tap
         run: brew trust ferrum-edge/tap
 
+      - name: Lint workflows
+        run: |
+          brew install actionlint shellcheck
+          actionlint .github/workflows/*.yml
+          shellcheck scripts/*.sh tests/*.sh
+
       - name: Ruby syntax, brew style, brew audit, brew readall
         run: scripts/validate-formulae.sh --online
 
@@ -60,7 +66,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           REQUESTED: ${{ inputs.formulae }}
         run: |
-          all="$(cd Formula && ls *.rb | sed 's/\.rb$//' | tr '\n' ' ')"
+          all="$(find Formula -name '*.rb' -exec basename {} .rb \; | sort | tr '\n' ' ')"
           if [[ -n "$REQUESTED" ]]; then
             selected="$REQUESTED"
           elif [[ "$EVENT" == "pull_request" ]]; then

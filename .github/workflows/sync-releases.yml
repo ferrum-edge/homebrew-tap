@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       product:
-        description: Formula to sync (default: all)
+        description: "Formula to sync (default: all)"
         required: false
         default: ""
   repository_dispatch:
