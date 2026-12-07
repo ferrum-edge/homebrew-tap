@@ -7,7 +7,7 @@ class FerrumAnvilCli < Formula
   license "PolyForm-Noncommercial-1.0.0"
 
   livecheck do
-    url "https://github.com/ferrum-edge/ferrum-anvil"
+    url :stable
     regex(/^anvil-v(\d+\.\d+\.\d+)$/i)
     strategy :github_releases
   end
@@ -26,8 +26,11 @@ class FerrumAnvilCli < Formula
   on_linux do
     # Upstream publishes no Linux ARM64 CLI build.
     depends_on arch: :x86_64
-    url "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.0.0/anvil-cli-1.0.0-x86_64-unknown-linux-gnu.tar.gz"
-    sha256 "2414732a76475f2c0bb9abcaba5abe09b6c2da1c2626d857f7b5581bb3e7ab74"
+
+    on_intel do
+      url "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.0.0/anvil-cli-1.0.0-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "2414732a76475f2c0bb9abcaba5abe09b6c2da1c2626d857f7b5581bb3e7ab74"
+    end
   end
 
   conflicts_with "foundry", because: "both install an `anvil` executable"
@@ -56,7 +59,8 @@ class FerrumAnvilCli < Formula
 
     data = testpath/"anvil-data"
     passphrase = "homebrew test passphrase #{Process.pid}"
-    output = pipe_output("#{bin}/anvil --data-dir #{data} profile create brew --passphrase-stdin", "#{passphrase}\n", 0)
+    output = pipe_output("#{bin}/anvil --data-dir #{data} profile create brew --passphrase-stdin",
+                         "#{passphrase}\n", 0)
     assert_match "created passphrase-protected profile brew", output
 
     marker = "brew-anvil-marker-#{Process.pid}"
@@ -71,7 +75,8 @@ class FerrumAnvilCli < Formula
       client.close
     end
     url = "http://127.0.0.1:#{port}/#{marker}"
-    output = pipe_output("#{bin}/anvil --data-dir #{data} send --passphrase-stdin --url #{url}", "#{passphrase}\n", 0)
+    output = pipe_output("#{bin}/anvil --data-dir #{data} send --passphrase-stdin --url #{url}",
+                         "#{passphrase}\n", 0)
     assert_match "HTTP 200 OK", output
     thread.join
     server.close

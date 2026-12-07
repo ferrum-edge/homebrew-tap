@@ -2,7 +2,7 @@
 class FerrumMigration < Formula
   include Language::Python::Virtualenv
 
-  desc "Fail-closed translation of Kong, NGINX, Traefik, Envoy and Istio config to Ferrum Edge"
+  desc "Fail-closed migration of gateway and service-mesh config to Ferrum Edge"
   homepage "https://ferrumedge.com/migration.html"
   url "{{source.url}}"
   sha256 "{{source.sha256}}"
@@ -66,6 +66,7 @@ class FerrumMigration < Formula
             - name: homebrew-test-unknown-auth-plugin
     EOS
     shell_output("#{bin}/ferrum-migrate convert kong-unsafe.yaml --from kong --out out-unsafe 2>&1", 4)
-    refute_match "listen_path: /guarded", (testpath/"out-unsafe/resources.yaml").read if (testpath/"out-unsafe/resources.yaml").exist?
+    unsafe = testpath/"out-unsafe/resources.yaml"
+    refute_match "listen_path: /guarded", unsafe.read if unsafe.exist?
   end
 end

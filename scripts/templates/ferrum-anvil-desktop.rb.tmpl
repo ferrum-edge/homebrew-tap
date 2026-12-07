@@ -15,7 +15,6 @@ class FerrumAnvilDesktop < Formula
   depends_on "node" => :build
   depends_on "rust" => :build
   depends_on macos: :big_sur
-  depends_on :macos
 
   def install
     # Tells builds that support it that Homebrew owns upgrades for this copy,
@@ -80,10 +79,11 @@ class FerrumAnvilDesktop < Formula
   test do
     app = prefix/"Ferrum Anvil.app"
     plist = app/"Contents/Info.plist"
-    assert_equal version.to_s, shell_output("/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '#{plist}'").strip
-    assert_equal "com.ferrumedge.anvil", shell_output("/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' '#{plist}'").strip
+    info = ->(key) { shell_output("/usr/libexec/PlistBuddy -c 'Print :#{key}' '#{plist}'").strip }
+    assert_equal version.to_s, info.call("CFBundleShortVersionString")
+    assert_equal "com.ferrumedge.anvil", info.call("CFBundleIdentifier")
 
-    executable = app/"Contents/MacOS"/shell_output("/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' '#{plist}'").strip
+    executable = app/"Contents/MacOS"/info.call("CFBundleExecutable")
     assert_predicate executable, :executable?
     arch = Hardware::CPU.arm? ? "arm64" : "x86_64"
     assert_match arch, shell_output("/usr/bin/lipo -archs '#{executable}'")
@@ -92,6 +92,6 @@ class FerrumAnvilDesktop < Formula
     # pouring and relocation).
     system "/usr/bin/codesign", "--verify", "--strict", "--verbose=2", app
     assert_match "Signature=adhoc", shell_output("/usr/bin/codesign -dv '#{app}' 2>&1")
-    assert_predicate app/"Contents/Resources/licenses/LICENSE", :exist?
+    assert_path_exists app/"Contents/Resources/licenses/LICENSE"
   end
 end

@@ -6,6 +6,12 @@ class FerrumEdge < Formula
   version "1.1.0"
   license "PolyForm-Noncommercial-1.0.0"
 
+  livecheck do
+    url :stable
+    regex(/^v(\d+\.\d+\.\d+)$/i)
+    strategy :github_releases
+  end
+
   on_macos do
     on_arm do
       url "https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.1.0/ferrum-edge-macos-aarch64"
@@ -26,12 +32,6 @@ class FerrumEdge < Formula
       url "https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.1.0/ferrum-edge-linux-x86_64"
       sha256 "2a152bd2e1efc40a50246a32239237a5659a69d963c1a58aec39b0466d02de27"
     end
-  end
-
-  livecheck do
-    url "https://github.com/ferrum-edge/ferrum-edge"
-    regex(/^v(\d+\.\d+\.\d+)$/i)
-    strategy :github_releases
   end
 
   resource "license" do
@@ -105,11 +105,6 @@ class FerrumEdge < Formula
     (etc/"ferrum-edge").install "ferrum.conf", "resources.yaml"
   end
 
-  def post_install
-    (var/"lib/ferrum-edge").mkpath
-    (var/"log").mkpath
-  end
-
   def caveats
     <<~EOS
       Ferrum Edge is licensed under PolyForm Noncommercial 1.0.0. Commercial use
@@ -137,6 +132,8 @@ class FerrumEdge < Formula
   end
 
   test do
+    require "net/http"
+
     expected_target = if OS.mac?
       Hardware::CPU.arm? ? "aarch64-apple-darwin" : "x86_64-apple-darwin"
     else
@@ -172,7 +169,8 @@ class FerrumEdge < Formula
       FERRUM_ADMIN_HTTPS_PORT = 0
     EOS
     chmod 0600, %w[resources.yaml ferrum.conf]
-    assert_match "Validation passed", shell_output("#{bin}/ferrum-edge validate --settings #{testpath}/ferrum.conf 2>&1")
+    validate = shell_output("#{bin}/ferrum-edge validate --settings #{testpath}/ferrum.conf 2>&1")
+    assert_match "Validation passed", validate
 
     # A broken spec must fail closed.
     (testpath/"broken.yaml").write "version: \"1\"\nproxies: []\n"
@@ -190,7 +188,8 @@ class FerrumEdge < Formula
       end
       assert_match "\"ready\":true", health
       # The backend port is closed, so a routed request must be a gateway error.
-      assert_equal "502", shell_output("curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:#{proxy_port}/brew/")
+      response = Net::HTTP.get_response(URI("http://127.0.0.1:#{proxy_port}/brew/"))
+      assert_equal "502", response.code
     ensure
       Process.kill("TERM", pid)
       Process.wait(pid)
