@@ -194,7 +194,18 @@ if [[ -n "$base" ]] && git -C "$repo" cat-file -e "$base:Formula/$formula.rb" 2>
   git -C "$repo" checkout -q "$base" -- "Formula/$formula.rb"
   # The fully qualified install re-trusts the formula: `brew uninstall` above
   # revoked its per-formula trust, as Homebrew does unless the tap is trusted.
-  brew install --include-test "$qualified"
+  if ! brew install --include-test "$qualified"; then
+    # Nobody can have the base installed on this platform, so there is no
+    # upgrade path to test. Say so loudly; the new formula was fully tested
+    # above. (A change that fixes a broken formula lands here.)
+    git -C "$repo" checkout -q HEAD -- "Formula/$formula.rb"
+    echo "::warning title=Upgrade untested::$formula from $base does not install on $(uname -s) $(uname -m); upgrade from it was not tested"
+    upgraded="untested: base does not install here"
+    echo "::endgroup::"
+  fi
+fi
+if [[ "$upgraded" == "n/a" && -n "$base" ]] && git -C "$repo" cat-file -e "$base:Formula/$formula.rb" 2>/dev/null \
+   && ! git -C "$repo" diff --quiet "$base" HEAD -- "Formula/$formula.rb"; then
   old="$(pkg_version)"
   if has_data; then seed_data upgrade; fi
   git -C "$repo" checkout -q HEAD -- "Formula/$formula.rb"
