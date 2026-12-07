@@ -75,9 +75,10 @@ jobs:
         if: runner.os == 'macOS' && runner.arch == 'X64'
         run: |
           find /usr/local/bin -maxdepth 1 -lname '*/Library/Frameworks/Python.framework/*' -print -delete
-          # The image also links an old openssl@1.1 over /usr/local/bin/openssl,
-          # which blocks linking openssl@3.
-          if brew list --versions openssl@1.1 >/dev/null; then brew unlink openssl@1.1; fi
+          # The image also links an old openssl@1.1 (through /usr/local/opt, so
+          # `brew unlink` misses them) over paths openssl@3 needs.
+          find /usr/local/bin /usr/local/include /usr/local/lib /usr/local/share /usr/local/etc \
+            -type l -lname '*openssl@1.1*' -print -delete 2>/dev/null || true
       - name: Build bottle
         env:
           FORMULA: ${{ inputs.formula }}
@@ -129,9 +130,10 @@ jobs:
         if: runner.os == 'macOS' && runner.arch == 'X64'
         run: |
           find /usr/local/bin -maxdepth 1 -lname '*/Library/Frameworks/Python.framework/*' -print -delete
-          # The image also links an old openssl@1.1 over /usr/local/bin/openssl,
-          # which blocks linking openssl@3.
-          if brew list --versions openssl@1.1 >/dev/null; then brew unlink openssl@1.1; fi
+          # The image also links an old openssl@1.1 (through /usr/local/opt, so
+          # `brew unlink` misses them) over paths openssl@3 needs.
+          find /usr/local/bin /usr/local/include /usr/local/lib /usr/local/share /usr/local/etc \
+            -type l -lname '*openssl@1.1*' -print -delete 2>/dev/null || true
       - name: Pour the bottle on a runner that never built it, then test
         env:
           FORMULA: ${{ inputs.formula }}
