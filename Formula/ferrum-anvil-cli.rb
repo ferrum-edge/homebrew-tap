@@ -23,10 +23,16 @@ class FerrumAnvilCli < Formula
   end
 
   on_linux do
-    # Upstream publishes no Linux ARM64 CLI build.
+    # Upstream publishes no Linux ARM64 CLI build. The requirement makes
+    # Homebrew refuse ARM64 Linux with a clear message; the x86_64 URL is
+    # only there so the formula still loads (and `brew info` works) on it.
     depends_on arch: :x86_64
 
     on_intel do
+      url "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.0.0/anvil-cli-1.0.0-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "2414732a76475f2c0bb9abcaba5abe09b6c2da1c2626d857f7b5581bb3e7ab74"
+    end
+    on_arm do
       url "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.0.0/anvil-cli-1.0.0-x86_64-unknown-linux-gnu.tar.gz"
       sha256 "2414732a76475f2c0bb9abcaba5abe09b6c2da1c2626d857f7b5581bb3e7ab74"
     end
