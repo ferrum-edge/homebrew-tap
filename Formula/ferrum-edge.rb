@@ -3,7 +3,6 @@
 class FerrumEdge < Formula
   desc "High-performance edge proxy and API gateway"
   homepage "https://ferrumedge.com"
-  version "1.1.0"
   license "PolyForm-Noncommercial-1.0.0"
 
   livecheck do

@@ -3,7 +3,6 @@
 class FerrumAnvilCli < Formula
   desc "Headless, local-first API and network testing client for Ferrum Edge"
   homepage "https://ferrumedge.com/anvil.html"
-  version "1.0.0"
   license "PolyForm-Noncommercial-1.0.0"
 
   livecheck do
