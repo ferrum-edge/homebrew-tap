@@ -19,8 +19,9 @@ class FerrumGitforgeops < Formula
 
   def install
     # Upstream publishes no native executables yet (container images are the
-    # primary deployment), so build the exact tagged source with its lockfile.
-    system "cargo", "install", "--locked", *std_cargo_args
+    # primary deployment), so build the exact tagged source. std_cargo_args
+    # includes --locked, so Cargo.lock from the release is used as-is.
+    system "cargo", "install", *std_cargo_args
     prefix.install "LICENSE", "LICENSE-COMMERCIAL.md"
   end
 
