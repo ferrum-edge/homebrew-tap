@@ -9,7 +9,7 @@ class FerrumEdge < Formula
     regex(/^v(\d+\.\d+\.\d+)$/i)
     strategy :github_releases
   end
-
+{{bottle_block}}
   on_macos do
     on_arm do
       url "{{artifacts.macos_arm64.url}}"

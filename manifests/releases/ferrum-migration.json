@@ -16,6 +16,14 @@
       "size": 136336,
       "url": "https://files.pythonhosted.org/packages/76/b8/c0b780928e2fb1c87e9e375818c6f121da2398b071012d1747be300b83f4/pyyaml-6.0.4.tar.gz",
       "version": "6.0.4"
+    },
+    {
+      "filename": "setuptools-84.2.1.tar.gz",
+      "name": "setuptools",
+      "sha256": "3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc",
+      "size": 1230289,
+      "url": "https://files.pythonhosted.org/packages/70/b3/c19426f783614d625699a4b247faf628ea9ab1db228674491767b417f9e1/setuptools-84.2.1.tar.gz",
+      "version": "84.2.1"
     }
   ],
   "source": {

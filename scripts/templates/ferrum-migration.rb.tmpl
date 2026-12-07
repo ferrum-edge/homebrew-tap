@@ -11,14 +11,20 @@ class FerrumMigration < Formula
   livecheck do
     url :stable
   end
-
+{{bottle_block}}
   depends_on "libyaml"
   # Upstream supports and tests Python 3.11 to 3.13.
   depends_on "python@3.13"
 
 {{python_resources}}
   def install
-    virtualenv_install_with_resources
+    # A private virtualenv that sees no other site-packages. Build isolation is
+    # off so pip never fetches an unpinned build backend at install time: the
+    # pinned setuptools resource is the only build backend, installed first.
+    venv = virtualenv_create(libexec, "python3.13", system_site_packages: false)
+    venv.pip_install resource("setuptools"), build_isolation: false
+    venv.pip_install resources.reject { |r| r.name == "setuptools" }, build_isolation: false
+    venv.pip_install_and_link buildpath, build_isolation: false
   end
 
   def caveats

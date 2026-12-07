@@ -14,6 +14,7 @@ Exit 0 when everything matches, 1 otherwise.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -35,23 +36,35 @@ def entries(lock: dict, platforms: set[str]):
         yield "source", lock["source"]
     for res in lock.get("resources", []):
         yield f"resource {res['name']}", res
+    bottle = lock.get("bottle")
+    if bottle:
+        for tag, item in sorted(bottle["files"].items()):
+            yield f"bottle {tag}", {"url": f"{bottle['root_url']}/{item['filename']}", "sha256": item["sha256"]}
 
 
-def verify_attestation(url: str, repository: str, fetcher: Fetcher) -> None:
+def download(fetcher: Fetcher, url: str, dest: Path) -> tuple[str, int]:
+    digest, size = hashlib.sha256(), 0
+    with fetcher._open(url, accept="application/octet-stream") as response, dest.open("wb") as out:
+        while chunk := response.read(1 << 20):
+            digest.update(chunk)
+            size += len(chunk)
+            out.write(chunk)
+    return digest.hexdigest(), size
+
+
+def verify_attestation(path: Path, repository: str, tag: str) -> None:
+    """Verify the attestation of the exact bytes that were hashed, and require
+    that it was produced for this repository at this release tag."""
     if not shutil.which("gh"):
         raise SyncError("gh CLI is required to verify attestations")
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "artifact"
-        with fetcher._open(url, accept="application/octet-stream") as response, path.open("wb") as out:
-            shutil.copyfileobj(response, out)
-        result = subprocess.run(
-            ["gh", "attestation", "verify", str(path), "--repo", repository],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if result.returncode != 0:
-            raise SyncError(f"attestation verification failed: {result.stderr.strip()}")
+    result = subprocess.run(
+        ["gh", "attestation", "verify", str(path), "--repo", repository, "--source-ref", f"refs/tags/{tag}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SyncError(f"attestation verification failed: {result.stderr.strip()}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -71,13 +84,15 @@ def main(argv: list[str] | None = None) -> int:
             continue
         for label, item in entries(lock, platforms):
             try:
-                digest, size = fetcher.sha256(item["url"])
-                if digest != item["sha256"]:
-                    raise SyncError(f"downloaded digest {digest} != locked {item['sha256']}")
-                if "size" in item and size != item["size"]:
-                    raise SyncError(f"downloaded {size} bytes, lock says {item['size']}")
-                if item.get("attested"):
-                    verify_attestation(item["url"], lock["repository"], fetcher)
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "artifact"
+                    digest, size = download(fetcher, item["url"], path)
+                    if digest != item["sha256"]:
+                        raise SyncError(f"downloaded digest {digest} != locked {item['sha256']}")
+                    if "size" in item and size != item["size"]:
+                        raise SyncError(f"downloaded {size} bytes, lock says {item['size']}")
+                    if item.get("attested"):
+                        verify_attestation(path, lock["repository"], lock["tag"])
                 print(f"{formula} {label}: OK {digest}" + (" (attestation verified)" if item.get("attested") else ""))
             except SyncError as err:
                 failed = True

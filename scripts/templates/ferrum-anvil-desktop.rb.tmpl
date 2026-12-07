@@ -23,6 +23,7 @@ class FerrumAnvilDesktop < Formula
     # Tauri reads this to skip signing with a Developer ID; nothing here has one.
     ENV.delete("APPLE_SIGNING_IDENTITY")
     ENV.delete("APPLE_CERTIFICATE")
+    ENV.delete("TAURI_SIGNING_PRIVATE_KEY")
 
     cd "apps/desktop" do
       # Exact versions and integrity hashes from the release's package-lock.json.
@@ -30,8 +31,14 @@ class FerrumAnvilDesktop < Formula
       # Production frontend, then the release Tauri build of the .app bundle only.
       # Cargo builds with the release's Cargo.lock (--locked is Tauri's default
       # for `--ci`, and the workspace lockfile is committed upstream).
+      #
+      # Homebrew owns upgrades of this keg. Whatever key a future upstream
+      # tree carries, this build compiles in an empty updater public key, so
+      # the app can only check for updates and point elsewhere; it can never
+      # download and replace its own files.
+      (buildpath/"homebrew-tauri.conf.json").write({ plugins: { updater: { pubkey: "" } } }.to_json)
       system "npx", "--no-install", "tauri", "build", "--bundles", "app", "--ci",
-             "--", "--locked"
+             "--config", buildpath/"homebrew-tauri.conf.json", "--", "--locked"
     end
 
     app = Pathname("target/release/bundle/macos/Ferrum Anvil.app")
@@ -67,7 +74,7 @@ class FerrumAnvilDesktop < Formula
 
       Homebrew manages updates for this copy: use `brew upgrade`. Profiles and
       workspaces (shared with the CLI and the DMG build) are kept in
-      ~/Library/Application Support/com.ferrumedge.anvil and are not removed by
+      ~/Library/Application Support/Ferrum Anvil and are not removed by
       `brew uninstall`.
 
       Ferrum Anvil is licensed under PolyForm Noncommercial 1.0.0. Commercial use
@@ -93,5 +100,12 @@ class FerrumAnvilDesktop < Formula
     system "/usr/bin/codesign", "--verify", "--strict", "--verbose=2", app
     assert_match "Signature=adhoc", shell_output("/usr/bin/codesign -dv '#{app}' 2>&1")
     assert_path_exists app/"Contents/Resources/licenses/LICENSE"
+
+    # No updater public key may be compiled in, so the app cannot install
+    # updates over this Homebrew-managed keg. Every minisign public key starts
+    # with base64("untrusted comment:"); the upstream release build contains
+    # one, a Homebrew build must contain none.
+    refute_includes File.binread(executable), "dW50cnVzdGVkIGNvbW1lbnQ6",
+                    "an updater public key is compiled in"
   end
 end

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fresh install, linkage, test, upgrade (from the base revision when the
-# formula changed) and uninstall of one formula from this checkout's tap.
+# Fresh install, linkage, test, data retention, upgrade (from the base revision
+# when the formula changed) and uninstall of one formula from this checkout's tap.
 # Usage: tests/lifecycle.sh <formula> [<base-git-ref>]
 # Writes a Markdown benchmark row to $GITHUB_STEP_SUMMARY when it is set.
 set -euo pipefail
@@ -10,15 +10,104 @@ tap="ferrum-edge/tap"
 repo="$(brew --repo "$tap")"
 qualified="$tap/$formula"
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+work="$(mktemp -d)"
+edge_conf="$(brew --prefix)/etc/ferrum-edge/ferrum.conf"
+marker="lifecycle-retention-marker-$$"
+passphrase="lifecycle passphrase $$"
 
-restore() { git -C "$repo" checkout -q HEAD -- "Formula/$formula.rb"; }
-trap restore EXIT
+cleanup() {
+  git -C "$repo" checkout -q HEAD -- "Formula/$formula.rb"
+  # Leave a developer's own Edge configuration exactly as it was.
+  if [[ -f "$work/ferrum.conf.orig" ]]; then cp "$work/ferrum.conf.orig" "$edge_conf"; fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
 
-brew trust --formula "$qualified" >/dev/null 2>&1 || true
+# Fully qualified installs trust only the named formula; also trust the tap's
+# formulae it needs for `brew test` (e.g. GitForgeOps validates with Edge).
+brew trust --formula "$qualified" >/dev/null
+while read -r dep; do
+  brew trust --formula "$dep" >/dev/null
+done < <(brew deps --include-test --full-name "$qualified" | grep "^$tap/" || true)
+
+# Version as Homebrew names the keg (version plus _revision).
+pkg_version() {
+  brew info --json=v2 "$qualified" | python3 -I -c '
+import json, sys
+f = json.load(sys.stdin)["formulae"][0]
+r = f["revision"]
+print(f["versions"]["stable"] + ("_%d" % r if r else ""))'
+}
+linked_version() {
+  brew info --json=v2 "$qualified" | python3 -I -c '
+import json, sys
+print(json.load(sys.stdin)["formulae"][0].get("linked_keg") or "")'
+}
+
+# --- Data that users create must survive upgrades, reinstalls and uninstalls ---
+has_data() { [[ "$formula" == "ferrum-edge" || "$formula" == "ferrum-anvil-cli" ]]; }
+
+seed_data() {  # $1: label for this round
+  case "$formula" in
+    ferrum-edge)
+      [[ -f "$work/ferrum.conf.orig" ]] || cp "$edge_conf" "$work/ferrum.conf.orig"
+      echo "# $marker-$1" >> "$edge_conf"
+      ;;
+    ferrum-anvil-cli)
+      local data="$work/anvil-$1" port
+      printf '%s\n' "$passphrase" | anvil --data-dir "$data" profile create keep --passphrase-stdin
+      # One-shot loopback mock endpoint; the request lands in encrypted history.
+      python3 -I - >"$work/port" <<'PY' &
+import http.server
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+    def log_message(self, *args):
+        pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+print(server.server_address[1], flush=True)
+server.handle_request()
+PY
+      local server=$!
+      until [[ -s "$work/port" ]]; do sleep 0.2; done
+      port="$(cat "$work/port")"
+      printf '%s\n' "$passphrase" | anvil --data-dir "$data" send --passphrase-stdin --url "http://127.0.0.1:$port/$marker-$1"
+      wait "$server"
+      rm -f "$work/port"
+      ;;
+  esac
+}
+
+data_present() {  # $1: label; files only, no binary needed
+  case "$formula" in
+    ferrum-edge) grep -qx "# $marker-$1" "$edge_conf" ;;
+    ferrum-anvil-cli) [[ -n "$(find "$work/anvil-$1" -type f -print -quit)" ]] ;;
+  esac
+}
+
+data_readable() {  # $1: label; reopened with the currently installed binary
+  data_present "$1"
+  case "$formula" in
+    ferrum-edge)
+      # The kept configuration still loads; a newer template sits beside it.
+      ferrum-edge validate --settings "$edge_conf" >/dev/null
+      ;;
+    ferrum-anvil-cli)
+      local out
+      out="$(printf '%s\n' "$passphrase" | anvil --data-dir "$work/anvil-$1" history --passphrase-stdin)"
+      grep -q "$marker-$1" <<<"$out"
+      out="$(anvil --data-dir "$work/anvil-$1" doctor)"
+      grep -q "profiles: 1" <<<"$out"
+      ;;
+  esac
+}
 
 echo "::group::fresh install $formula"
 start=$(date +%s)
-brew install "$qualified"
+brew install --include-test "$qualified"
 elapsed=$(( $(date +%s) - start ))
 echo "::endgroup::"
 echo "::group::linkage and test"
@@ -30,7 +119,7 @@ cellar="$(brew --cellar "$formula")"
 size="$(du -sh "$cellar" | cut -f1)"
 deps="$(brew deps --installed "$qualified" | tr '\n' ' ')"
 version="$(brew list --versions "$formula")"
-bottled="$(brew info --json=v2 "$qualified" | python3 -c 'import json,sys; d=json.load(sys.stdin)["formulae"][0]; print("bottle" if d["installed"][0].get("poured_from_bottle") else "built here")')"
+bottled="$(brew info --json=v2 "$qualified" | python3 -I -c 'import json,sys; d=json.load(sys.stdin)["formulae"][0]; print("bottle" if d["installed"][0].get("poured_from_bottle") else "built here")')"
 
 if [[ "$formula" == "ferrum-anvil-desktop" && "$(uname)" == "Darwin" ]]; then
   app="$(brew --prefix "$formula")/Ferrum Anvil.app"
@@ -50,25 +139,53 @@ if [[ "$formula" == "ferrum-anvil-desktop" && "$(uname)" == "Darwin" ]]; then
   } >> "$summary"
 fi
 
+retained="n/a"
+if has_data; then
+  seed_data fresh
+  data_readable fresh
+fi
+
 echo "::group::uninstall $formula"
 brew uninstall "$qualified"
 if brew list --versions "$formula" >/dev/null; then echo "still installed" >&2; exit 1; fi
 echo "::endgroup::"
+
+if has_data; then
+  echo "::group::data retention across uninstall and reinstall"
+  data_present fresh
+  brew install "$qualified"
+  data_readable fresh
+  brew uninstall "$qualified"
+  retained="yes"
+  echo "::endgroup::"
+fi
 
 upgraded="n/a"
 if [[ -n "$base" ]] && git -C "$repo" cat-file -e "$base:Formula/$formula.rb" 2>/dev/null \
    && ! git -C "$repo" diff --quiet "$base" HEAD -- "Formula/$formula.rb"; then
   echo "::group::upgrade $formula from $base"
   git -C "$repo" checkout -q "$base" -- "Formula/$formula.rb"
-  brew install "$qualified"
-  old="$(brew list --versions "$formula")"
-  restore
-  brew outdated "$qualified" || true
-  brew upgrade "$qualified" || brew reinstall "$qualified"
-  upgraded="$old -> $(brew list --versions "$formula")"
+  old="$(pkg_version)"
+  brew install --include-test "$qualified"
+  if has_data; then seed_data upgrade; fi
+  git -C "$repo" checkout -q HEAD -- "Formula/$formula.rb"
+  new="$(pkg_version)"
+  if [[ "$old" != "$new" ]]; then
+    outdated="$(brew outdated "$qualified" || true)"
+    grep -q "$formula" <<<"$outdated" || { echo "brew outdated does not report $formula $old" >&2; exit 1; }
+    # A failed upgrade fails the job; there is no reinstall fallback.
+    brew upgrade "$qualified"
+    upgraded="$old -> $new"
+  else
+    # Same version, changed formula (e.g. its test): users see no upgrade.
+    brew reinstall "$qualified"
+    upgraded="reinstall $new (formula changed, same version)"
+  fi
+  [[ "$(linked_version)" == "$new" ]] || { echo "linked keg is $(linked_version), expected $new" >&2; exit 1; }
+  if has_data; then data_readable upgrade; fi
   brew test "$qualified"
   brew uninstall "$qualified"
   echo "::endgroup::"
 fi
 
-echo "| $formula | $(uname -s) $(uname -m) | $version | $bottled | ${elapsed:-n/a}s | $size | $upgraded | $deps |" >> "$summary"
+echo "| $formula | $(uname -s) $(uname -m) | $version | $bottled | ${elapsed:-n/a}s | $size | $upgraded | $retained | $deps |" >> "$summary"

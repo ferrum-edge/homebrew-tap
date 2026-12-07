@@ -67,7 +67,7 @@ findings, and publishes the bottles on this repository's releases through a revi
 | Bundle and resource integrity | `codesign --verify --strict` runs in `brew test` after pouring; any changed file fails it |
 | Quarantine and Gatekeeper | Same as Approach A: no quarantine attribute, so no prompt, while `spctl` still rejects. A bottle is not a Developer ID signature |
 | Upgrade and uninstall | Ordinary `brew upgrade` / `brew uninstall` of the keg; CI exercises both |
-| Data retention | Profiles live in `~/Library/Application Support/com.ferrumedge.anvil` (bundle id `com.ferrumedge.anvil`, the same as the DMG build), outside the keg: kept across upgrades, uninstalls and switches between the DMG and Homebrew builds |
+| Data retention | Profiles live in `~/Library/Application Support/Ferrum Anvil` (the same directory the DMG build and the CLI use), outside the keg: kept across upgrades, uninstalls and switches between the DMG and Homebrew builds |
 
 ### Approach C: Homebrew Cask of the existing DMG (not used)
 
@@ -79,10 +79,12 @@ at that point a conventional cask becomes the better macOS channel.
 
 ## Update ownership
 
-The source tree's updater public key is empty; only the upstream release workflow injects one. A
-Homebrew build therefore can never install an update itself: its update check falls back to
-pointing at the release page. The formula also sets `ANVIL_INSTALL_CHANNEL=homebrew` at build time
-so that an upstream change can make the app say "managed by Homebrew, run `brew upgrade`" instead.
+The formula passes Tauri a configuration override that compiles in an empty updater public key,
+whatever key a future upstream tree carries, and `brew test` checks the built executable for it.
+Without a key the app cannot verify, and therefore never installs, an update: its update check falls
+back to pointing at the release page, and Homebrew alone replaces the keg. The formula also sets
+`ANVIL_INSTALL_CHANNEL=homebrew` at build time so that an upstream change can make the app say
+"managed by Homebrew, run `brew upgrade`" instead.
 Independently installed GitHub release builds keep their existing in-app updater.
 
 ## Owner-only actions that would add native trust

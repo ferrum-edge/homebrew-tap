@@ -22,8 +22,19 @@ class FerrumMigration < Formula
     sha256 "e24bf71af8a432d7808fabff134d38dfe16d3cbb41f2873bb4b1e42422de0a1a"
   end
 
+  resource "setuptools" do
+    url "https://files.pythonhosted.org/packages/70/b3/c19426f783614d625699a4b247faf628ea9ab1db228674491767b417f9e1/setuptools-84.2.1.tar.gz"
+    sha256 "3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc"
+  end
+
   def install
-    virtualenv_install_with_resources
+    # A private virtualenv that sees no other site-packages. Build isolation is
+    # off so pip never fetches an unpinned build backend at install time: the
+    # pinned setuptools resource is the only build backend, installed first.
+    venv = virtualenv_create(libexec, "python3.13", system_site_packages: false)
+    venv.pip_install resource("setuptools"), build_isolation: false
+    venv.pip_install resources.reject { |r| r.name == "setuptools" }, build_isolation: false
+    venv.pip_install_and_link buildpath, build_isolation: false
   end
 
   def caveats

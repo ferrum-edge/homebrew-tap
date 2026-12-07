@@ -108,6 +108,8 @@ def render(formula: str, lock: dict[str, Any]) -> str:
         raise SyncError(f"lock for {formula} names {lock.get('formula')}")
     parse_version(lock["version"])
     template = (TEMPLATE_DIR / f"{formula}.rb.tmpl").read_text()
+    if lock.get("bottle") and "{{bottle_block}}" not in template:
+        raise SyncError(f"{formula}: the lock has bottles but the template does not render them")
     computed = {
         "generated_notice": notice(formula),
         "bottle_block": bottle_block(lock),
