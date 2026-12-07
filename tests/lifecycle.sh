@@ -19,6 +19,7 @@ cleanup() {
   git -C "$repo" checkout -q HEAD -- "Formula/$formula.rb"
   # Leave a developer's own Edge configuration exactly as it was.
   if [[ -f "$work/ferrum.conf.orig" ]]; then cp "$work/ferrum.conf.orig" "$edge_conf"; fi
+  if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then rm -f "$desktop_data"/lifecycle-*.txt; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -52,7 +53,13 @@ print(json.load(sys.stdin)["formulae"][0].get("linked_keg") or "")'
 }
 
 # --- Data that users create must survive upgrades, reinstalls and uninstalls ---
-has_data() { [[ "$formula" == "ferrum-edge" || "$formula" == "ferrum-anvil-cli" ]]; }
+# Anvil Desktop keeps profiles in the user's Application Support directory,
+# outside the keg. Only touched on CI runners, never on a developer's Mac.
+desktop_data="$HOME/Library/Application Support/Ferrum Anvil"
+has_data() {
+  [[ "$formula" == "ferrum-edge" || "$formula" == "ferrum-anvil-cli" ]] ||
+    [[ "$formula" == "ferrum-anvil-desktop" && "${GITHUB_ACTIONS:-}" == "true" ]]
+}
 
 seed_data() {  # $1: label for this round
   case "$formula" in
@@ -84,6 +91,13 @@ PY
       printf '%s\n' "$passphrase" | anvil --data-dir "$data" send --passphrase-stdin --url "http://127.0.0.1:$port/$marker-$1"
       wait "$server"
       rm -f "$work/port"
+      # A workspace with a saved request.
+      printf '%s\n' "$passphrase" | anvil --data-dir "$data" workspace create keep --passphrase-stdin
+      printf '%s\n' "$passphrase" | anvil --data-dir "$data" add keep saved --passphrase-stdin --url "http://127.0.0.1:9/$marker-$1-saved"
+      ;;
+    ferrum-anvil-desktop)
+      mkdir -p "$desktop_data"
+      echo "$marker-$1" > "$desktop_data/lifecycle-$1.txt"
       ;;
   esac
 }
@@ -92,6 +106,7 @@ data_present() {  # $1: label; files only, no binary needed
   case "$formula" in
     ferrum-edge) grep -qx "# $marker-$1" "$edge_conf" ;;
     ferrum-anvil-cli) [[ -n "$(find "$work/anvil-$1" -type f -print -quit)" ]] ;;
+    ferrum-anvil-desktop) grep -qx "$marker-$1" "$desktop_data/lifecycle-$1.txt" ;;
   esac
 }
 
@@ -108,6 +123,8 @@ data_readable() {  # $1: label; reopened with the currently installed binary
       grep -q "$marker-$1" <<<"$out"
       out="$(anvil --data-dir "$work/anvil-$1" doctor)"
       grep -q "profiles: 1" <<<"$out"
+      out="$(printf '%s\n' "$passphrase" | anvil --data-dir "$work/anvil-$1" workspace tree keep --passphrase-stdin)"
+      grep -q "$marker-$1-saved" <<<"$out"
       ;;
   esac
 }

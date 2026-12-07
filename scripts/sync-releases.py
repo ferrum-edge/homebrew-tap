@@ -351,11 +351,15 @@ def resolve(fetcher: Fetcher, formula: str, product: dict, release: dict, versio
 IMMUTABLE_FIELDS = ("tag", "commit", "artifacts", "source", "files", "resources")
 
 
-def verify_locked(fetcher: Fetcher, formula: str, product: dict) -> dict:
+def verify_locked(fetcher: Fetcher, formula: str, product: dict, *, relock: bool = False) -> dict:
     """Re-resolve exactly the locked release and fail if anything about it moved.
 
     Read-only: never writes the lock, and ignores newer upstream releases, so a
     pending upstream update cannot mask a problem with what users install today.
+
+    With relock=True, the immutable fields (tag, commit, artifact and file
+    digests) must still match, and the lock is rewritten with freshly derived
+    metadata such as release evidence. Used when the tap's own checks change.
     """
     current = load_lock(formula)
     if current is None:
@@ -371,15 +375,26 @@ def verify_locked(fetcher: Fetcher, formula: str, product: dict) -> dict:
         raise SyncError(f"{formula}: locked tag {current['tag']} does not match version {current['version']}")
     release["_repository"] = repository
     resolved = resolve(fetcher, formula, product, release, current["version"])
-    for field in IMMUTABLE_FIELDS + ("evidence",):
+    for field in IMMUTABLE_FIELDS + (() if relock else ("evidence",)):
         if current.get(field) != resolved.get(field):
             raise SyncError(f"{formula} {current['version']}: upstream {field} changed after the tap locked it")
-    return {"formula": formula, "from": current["version"], "to": current["version"], "status": "verified"}
+    status = {"formula": formula, "from": current["version"], "to": current["version"], "status": "verified"}
+    if relock:
+        if "bottle" in current:
+            resolved["bottle"] = current["bottle"]
+        status["status"] = "unchanged" if resolved == current else "relocked"
+        status["lock"] = resolved
+    return status
 
 
-def sync_product(fetcher: Fetcher, formula: str, product: dict, *, verify: bool, write: bool) -> dict:
+def sync_product(fetcher: Fetcher, formula: str, product: dict, *, verify: bool, write: bool, relock: bool = False) -> dict:
     if verify:
         return verify_locked(fetcher, formula, product)
+    if relock:
+        status = verify_locked(fetcher, formula, product, relock=True)
+        if write and status["status"] == "relocked":
+            write_lock(formula, status["lock"])
+        return status
     current = load_lock(formula)
     releases = stable_releases(fetcher, product["repository"], product["tag_pattern"])
     if not releases:
@@ -412,8 +427,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--product", action="append", help="formula name to sync (repeatable; default: all)")
     parser.add_argument("--verify", action="store_true", help="re-resolve exactly the locked releases (read-only) and fail if anything moved")
     parser.add_argument("--check", action="store_true", help="report available updates without writing; exit 3 if any")
+    parser.add_argument(
+        "--relock",
+        action="store_true",
+        help="re-resolve the locked releases; if tag, commit and digests are unchanged, rewrite derived metadata (e.g. evidence)",
+    )
     parser.add_argument("--summary", type=Path, help="write a JSON summary of results here")
     args = parser.parse_args(argv)
+    if sum((args.verify, args.check, args.relock)) > 1:
+        parser.error("--verify, --check and --relock are mutually exclusive")
 
     products = load_products()
     selected = args.product or sorted(products)
@@ -425,7 +447,9 @@ def main(argv: list[str] | None = None) -> int:
     results, failed = [], False
     for formula in selected:
         try:
-            result = sync_product(fetcher, formula, products[formula], verify=args.verify, write=not (args.check or args.verify))
+            result = sync_product(
+                fetcher, formula, products[formula], verify=args.verify, write=not (args.check or args.verify), relock=args.relock
+            )
         except SyncError as err:
             failed = True
             result = {"formula": formula, "status": "error", "error": str(err)}

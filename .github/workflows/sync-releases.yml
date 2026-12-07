@@ -172,6 +172,9 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           USED_APP: ${{ steps.app.outputs.token != '' }}
+          # Listing and dispatching workflow runs needs the workflow token's
+          # actions permission, which the App token deliberately lacks.
+          ACTIONS_TOKEN: ${{ github.token }}
           PRODUCT: ${{ matrix.product }}
         run: |
           set -euo pipefail
@@ -187,23 +190,31 @@ jobs:
             echo "main already has $PRODUCT $on_main; $version is not newer. Nothing to do."
             exit 0
           fi
+          # Sync pull requests are this repository's own branches into main;
+          # a fork's pull request with a matching branch name is ignored. A
+          # failed lookup fails the job (assignments propagate errors).
+          own_prs() {  # $1: state; prints "number state head" lines
+            gh pr list --state "$1" --base main --limit 200 --json number,state,headRefName,isCrossRepository \
+              --jq ".[] | select((.isCrossRepository | not) and (.headRefName | startswith(\"sync/$PRODUCT-\"))) | \"\(.number) \(.state) \(.headRefName)\""
+          }
+          open_prs="$(own_prs open)"
+
           # A newer release already in review wins over this one.
           newest_open=""
-          while read -r head; do
+          while read -r _ _ head; do
             v="${head#"sync/$PRODUCT-"}"
             [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
             if [[ -z "$newest_open" || "$(vercmp "$v" "$newest_open")" == "1" ]]; then newest_open="$v"; fi
-          done < <(gh pr list --state open --limit 100 --json headRefName --jq ".[].headRefName | select(startswith(\"sync/$PRODUCT-\"))")
+          done <<<"$open_prs"
           if [[ -n "$newest_open" && "$(vercmp "$newest_open" "$version")" == "1" ]]; then
             echo "A pull request for $PRODUCT $newest_open is already open; not proposing $version."
             exit 0
           fi
 
           dispatch_ci() {
-            # Pushes made with the default token do not trigger workflows, so
-            # start CI on the branch explicitly; its check runs attach to the
+            # Start CI on the branch explicitly; its check runs attach to the
             # pull request's head commit.
-            if [[ "$USED_APP" != "true" ]]; then gh workflow run ci.yml --ref "$branch" -f formulae="$PRODUCT"; fi
+            GH_TOKEN="$ACTIONS_TOKEN" gh workflow run ci.yml --ref "$branch" -f formulae="$PRODUCT"
           }
 
           # Take only the validated lock from the resolver and render the
@@ -225,10 +236,12 @@ jobs:
               echo "::error::Branch $branch exists with different content; a maintainer must reconcile it."
               exit 1
             fi
-            prs="$(gh pr list --state all --head "$branch" --json number,state --jq '.[] | "\(.number) \(.state)"')"
+            prs="$(own_prs all | awk -v b="$branch" '$3 == b {print $1, $2}')"
             if grep -q " OPEN$" <<<"$prs"; then
               number="$(grep " OPEN$" <<<"$prs" | head -1 | cut -d' ' -f1)"
-              runs="$(gh run list --workflow ci.yml --branch "$branch" --limit 1 --json databaseId --jq length)"
+              # CI must have run on the branch's current head commit.
+              head_sha="$(git rev-parse "origin/$branch")"
+              runs="$(GH_TOKEN="$ACTIONS_TOKEN" gh run list --workflow ci.yml --commit "$head_sha" --json databaseId --jq length)"
               if [[ "$runs" == "0" ]]; then dispatch_ci; fi
               echo "Pull request #$number for $branch is open."
               exit 0
@@ -265,14 +278,14 @@ jobs:
 
           # Close strictly older sync PRs for the same product: this one
           # supersedes them. Newer ones were ruled out above.
-          gh pr list --state open --limit 100 --json number,headRefName \
-            --jq ".[] | select(.headRefName | startswith(\"sync/$PRODUCT-\")) | \"\(.number) \(.headRefName)\"" |
-            while read -r n head; do
-              v="${head#"sync/$PRODUCT-"}"
-              [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
-              if [[ "$(vercmp "$v" "$version")" == "-1" ]]; then
-                gh pr close "$n" --comment "Superseded by $url" --delete-branch
-              fi
-            done
+          open_prs="$(own_prs open)"
+          while read -r n _ head; do
+            v="${head#"sync/$PRODUCT-"}"
+            [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+            if [[ "$(vercmp "$v" "$version")" == "-1" ]]; then
+              gh pr close "$n" --comment "Superseded by $url" --delete-branch
+            fi
+          done <<<"$open_prs"
 
-          dispatch_ci
+          # App-token pushes trigger CI themselves; default-token pushes do not.
+          if [[ "$USED_APP" != "true" ]]; then dispatch_ci; fi

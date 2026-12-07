@@ -3,7 +3,16 @@
   "evidence": {
     "asset": "release-evidence.json",
     "build_run": "https://github.com/ferrum-edge/ferrum-anvil/actions/runs/47477308270",
-    "targets": {}
+    "targets": {
+      "aarch64-apple-darwin": {
+        "platform_signed": false,
+        "release_check": "pass"
+      },
+      "x86_64-apple-darwin": {
+        "platform_signed": false,
+        "release_check": "pass"
+      }
+    }
   },
   "formula": "ferrum-anvil-desktop",
   "kind": "github-source",

@@ -235,6 +235,26 @@ class SyncTests(TempLockDir):
         with self.assertRaisesRegex(tap_common.SyncError, "no longer a stable release"):
             self.run_sync(routes, verify=True)
 
+    def test_relock_refreshes_derived_metadata_only(self):
+        self.run_sync(edge_routes([edge_release("1.2.0")]))
+        lock = tap_common.load_lock("ferrum-edge")
+        lock["release"]["published_at"] = "stale"
+        tap_common.write_lock("ferrum-edge", lock)
+        fetcher = FakeFetcher(edge_routes([edge_release("1.3.0"), edge_release("1.2.0")]))
+        result = sync.sync_product(fetcher, "ferrum-edge", self.products["ferrum-edge"], verify=False, write=True, relock=True)
+        self.assertEqual(result["status"], "relocked")
+        relocked = tap_common.load_lock("ferrum-edge")
+        self.assertEqual(relocked["version"], "1.2.0")
+        self.assertEqual(relocked["release"]["published_at"], "2026-12-01T00:00:00Z")
+
+    def test_relock_refuses_moved_tag(self):
+        self.run_sync(edge_routes([edge_release("1.2.0")]))
+        before = tap_common.lock_path("ferrum-edge").read_text()
+        fetcher = FakeFetcher(edge_routes([edge_release("1.2.0")], commit="b" * 40))
+        with self.assertRaisesRegex(tap_common.SyncError, "changed after the tap locked it"):
+            sync.sync_product(fetcher, "ferrum-edge", self.products["ferrum-edge"], verify=False, write=True, relock=True)
+        self.assertEqual(before, tap_common.lock_path("ferrum-edge").read_text())
+
     def test_lock_output_is_deterministic(self):
         self.run_sync(edge_routes([edge_release("1.2.0")]))
         first = tap_common.lock_path("ferrum-edge").read_text()
@@ -381,7 +401,7 @@ class RecordBottleTests(unittest.TestCase):
     def test_collect_rejects_other_formula_and_version(self):
         tmp = Path(tempfile.mkdtemp())
         try:
-            data = {"ferrum-edge/tap/ferrum-gitforgeops": {"formula": {"pkg_version": "1.0.1"}, "bottle": {"rebuild": 0, "cellar": ":any_skip_relocation", "tags": {"arm64_tahoe": {"sha256": "4" * 64, "filename": "x.tar.gz"}}}}}
+            data = {"ferrum-edge/tap/ferrum-gitforgeops": {"formula": {"pkg_version": "1.0.1"}, "bottle": {"rebuild": 0, "cellar": ":any_skip_relocation", "tags": {"arm64_tahoe": {"sha256": "4" * 64, "filename": "ferrum-gitforgeops-1.0.1.arm64_tahoe.bottle.tar.gz"}}}}}
             path = tmp / "b.json"
             path.write_text(json.dumps(data))
             files, rebuild = record.collect([path], "ferrum-gitforgeops", "1.0.1")
@@ -390,6 +410,11 @@ class RecordBottleTests(unittest.TestCase):
                 record.collect([path], "ferrum-gitforgeops", "2.0.0")
             with self.assertRaisesRegex(tap_common.SyncError, "not ferrum-edge"):
                 record.collect([path], "ferrum-edge", "1.0.1")
+            for bad in ("../../x.bottle.tar.gz", "ferrum-gitforgeops--1.0.1.arm64_tahoe.bottle.tar.gz", "other-1.0.1.arm64_tahoe.bottle.tar.gz"):
+                data["ferrum-edge/tap/ferrum-gitforgeops"]["bottle"]["tags"]["arm64_tahoe"]["filename"] = bad
+                path.write_text(json.dumps(data))
+                with self.assertRaisesRegex(tap_common.SyncError, "unexpected download filename"):
+                    record.collect([path], "ferrum-gitforgeops", "1.0.1")
         finally:
             shutil.rmtree(tmp)
 

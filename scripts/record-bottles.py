@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -43,9 +44,10 @@ def collect(paths: list[Path], formula: str, version: str) -> tuple[dict, int]:
                 cellar = bottle.get("cellar") if tag_info.get("cellar") is None else tag_info["cellar"]
                 # `filename` is the name Homebrew requests from root_url;
                 # `local_filename` (with `--`) is only the name on disk.
-                remote = tag_info.get("filename")
-                if not remote or "/" in remote:
-                    raise SyncError(f"{path}: missing or invalid download filename for {tag}")
+                remote = tag_info.get("filename") or ""
+                expected = re.compile(rf"{re.escape(formula)}-{re.escape(version)}\.{re.escape(tag)}\.bottle(\.[0-9]+)?\.tar\.gz")
+                if not expected.fullmatch(remote):
+                    raise SyncError(f"{path}: missing or unexpected download filename {remote!r} for {tag}")
                 files[tag] = {"cellar": str(cellar), "sha256": digest, "filename": remote}
     if not files:
         raise SyncError("no bottles found")

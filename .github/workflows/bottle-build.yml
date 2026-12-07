@@ -69,6 +69,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # 2026.11.30.1
+      # The Intel macOS image ships a python.org Python whose /usr/local/bin
+      # symlinks block `brew link python@3.13`. Runner hygiene only.
+      - name: Remove the runner image's python.org symlinks
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: find /usr/local/bin -maxdepth 1 -lname '*/Library/Frameworks/Python.framework/*' -print -delete
       - name: Build bottle
         env:
           FORMULA: ${{ inputs.formula }}
@@ -114,6 +119,11 @@ jobs:
         with:
           name: bottle-${{ matrix.runner }}
           path: bottles
+      # The Intel macOS image ships a python.org Python whose /usr/local/bin
+      # symlinks block `brew link python@3.13`. Runner hygiene only.
+      - name: Remove the runner image's python.org symlinks
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: find /usr/local/bin -maxdepth 1 -lname '*/Library/Frameworks/Python.framework/*' -print -delete
       - name: Pour the bottle on a runner that never built it, then test
         env:
           FORMULA: ${{ inputs.formula }}
@@ -163,6 +173,47 @@ jobs:
           pattern: bottle-*
           path: bottles
           merge-multiple: true
+      - name: Validate bottle metadata and record it
+        env:
+          FORMULA: ${{ inputs.formula }}
+          ROOT_URL: https://github.com/${{ github.repository }}/releases/download/${{ inputs.formula }}-${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Before anything is published: formula, version and digests must
+          # be consistent, or nothing goes out.
+          python3 -I scripts/record-bottles.py "$FORMULA" --root-url "$ROOT_URL" bottles/*.json
+          python3 -I scripts/generate-formulae.py --product "$FORMULA"
+          # Stage each bottle under the name Homebrew downloads (`filename`;
+          # `brew bottle` writes `local_filename` with "--"). Names come from
+          # the build jobs, so accept only plain bottle file names for this
+          # formula and regular files inside the staging directories.
+          mkdir upload
+          python3 -I - bottles upload "$FORMULA" > expected.txt <<'PY'
+          import hashlib, json, re, shutil, sys
+          from pathlib import Path
+          src, dst, formula = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3]
+          pattern = re.compile(rf"{re.escape(formula)}--?[0-9][0-9A-Za-z._]*\.[a-z0-9_]+\.bottle(\.[0-9]+)?\.tar\.gz")
+          seen = set()
+          for path in sorted(src.glob("*.json")):
+              for entry in json.loads(path.read_text()).values():
+                  for tag, info in entry["bottle"]["tags"].items():
+                      local_name, remote = info["local_filename"], info["filename"]
+                      for name in (local_name, remote):
+                          if not pattern.fullmatch(name):
+                              sys.exit(f"unexpected bottle file name {name!r}")
+                      local = src / local_name
+                      if local.is_symlink() or not local.is_file() or local.resolve().parent != src:
+                          sys.exit(f"{local_name}: not a regular file in the staging directory")
+                      if hashlib.sha256(local.read_bytes()).hexdigest() != info["sha256"]:
+                          sys.exit(f"{local_name}: digest differs from brew bottle JSON")
+                      if remote in seen:
+                          sys.exit(f"duplicate bottle filename {remote}")
+                      seen.add(remote)
+                      shutil.copyfile(local, dst / remote)
+                      print(f"{info['sha256']}  {remote}")
+          PY
+          cat expected.txt
+
       - name: Stage bottles in a draft release, verify, then publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -170,41 +221,33 @@ jobs:
           ROOT_URL: https://github.com/${{ github.repository }}/releases/download/${{ inputs.formula }}-${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
+          public_matches() {
+            [[ "$(gh release view "$TAG" --json assets -q '.assets | length')" -eq "$(wc -l < expected.txt)" ]] || return 1
+            while read -r digest name; do
+              echo "$digest  -" > one.txt
+              curl -fsSL --retry 5 --retry-all-errors "$ROOT_URL/$name" | sha256sum --strict -c --status one.txt || return 1
+            done < expected.txt
+          }
+          state="$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null || echo missing)"
+          if [[ "$state" == "false" ]]; then
+            # Published by an earlier attempt that stopped later on: carry on
+            # only if it holds exactly these bottles. Published assets are
+            # never replaced.
+            if public_matches; then echo "Release $TAG already holds these bottles."; exit 0; fi
+            echo "::error::Release $TAG is published with different bottles. Published bottles are immutable; a maintainer must decide how to proceed."
+            exit 1
+          fi
           # Assets go in while the release is a draft, so an immutable release
           # is only ever published complete.
-          state="$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null || echo missing)"
-          case "$state" in
-            missing)
-              gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG bottles" \
-                --notes "Homebrew bottles for $TAG, built by .github/workflows/bottle-build.yml run $GITHUB_RUN_ID." ;;
-            true)
-              # Left over from a failed run: start the asset set again.
-              gh release view "$TAG" --json assets -q '.assets[].name' | while read -r asset; do
-                gh release delete-asset "$TAG" "$asset" --yes
-              done ;;
-            *)
-              echo "::error::Release $TAG is already published. Bottles for this version exist; build a new formula revision instead."
-              exit 1 ;;
-          esac
-          # `brew bottle` writes <name>--<version>...; Homebrew downloads
-          # <root_url>/<filename> from its JSON. Upload under that name.
-          mkdir upload
-          python3 -I - bottles upload > expected.txt <<'PY'
-          import hashlib, json, shutil, sys
-          from pathlib import Path
-          src, dst = Path(sys.argv[1]), Path(sys.argv[2])
-          for path in sorted(src.glob("*.json")):
-              for entry in json.loads(path.read_text()).values():
-                  for tag, info in entry["bottle"]["tags"].items():
-                      local, remote = src / info["local_filename"], info["filename"]
-                      if hashlib.sha256(local.read_bytes()).hexdigest() != info["sha256"]:
-                          sys.exit(f"{local}: digest differs from brew bottle JSON")
-                      if (dst / remote).exists():
-                          sys.exit(f"duplicate bottle filename {remote}")
-                      shutil.copyfile(local, dst / remote)
-                      print(f"{info['sha256']}  {remote}")
-          PY
-          cat expected.txt
+          if [[ "$state" == "missing" ]]; then
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG bottles" \
+              --notes "Homebrew bottles for $TAG, built by .github/workflows/bottle-build.yml run $GITHUB_RUN_ID."
+          else
+            # A draft left over from a failed run: start the asset set again.
+            gh release view "$TAG" --json assets -q '.assets[].name' | while read -r asset; do
+              gh release delete-asset "$TAG" "$asset" --yes
+            done
+          fi
           gh release upload "$TAG" upload/*
           # What the draft holds is exactly what was tested.
           mkdir hosted
@@ -213,27 +256,30 @@ jobs:
           [[ "$(find hosted -type f | wc -l)" -eq "$(wc -l < expected.txt)" ]]
           gh release edit "$TAG" --draft=false
           # And Homebrew's public download URLs serve those bytes.
-          while read -r digest name; do
-            echo "$digest  -" > one.txt
-            curl -fsSL --retry 5 --retry-all-errors "$ROOT_URL/$name" | sha256sum --strict -c one.txt
-          done < expected.txt
-      - name: Record bottles and open a pull request
+          public_matches
+
+      - name: Open a pull request
         env:
           GH_TOKEN: ${{ github.token }}
           FORMULA: ${{ inputs.formula }}
           VERSION: ${{ needs.plan.outputs.version }}
-          ROOT_URL: https://github.com/${{ github.repository }}/releases/download/${{ inputs.formula }}-${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
-          python3 -I scripts/record-bottles.py "$FORMULA" --root-url "$ROOT_URL" bottles/*.json
-          python3 -I scripts/generate-formulae.py --product "$FORMULA"
-          branch="bottles/$FORMULA-$VERSION-${{ github.run_id }}"
+          branch="bottles/$FORMULA-$VERSION-$GITHUB_RUN_ID"
           git config user.name "ferrum-edge-tap-bottles[bot]"
           git config user.email "ferrum-edge-tap-bottles@users.noreply.github.com"
-          git switch -c "$branch"
-          git add "manifests/releases/$FORMULA.json" "Formula/$FORMULA.rb"
-          git commit -m "$FORMULA $VERSION: add bottles"
-          git push origin "$branch"
-          gh pr create --base main --head "$branch" --title "$FORMULA $VERSION: add bottles" \
-            --body "Bottles built and pour-tested by run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, hosted on release $FORMULA-$VERSION."
-          gh workflow run ci.yml --ref "$branch" -f formulae="$FORMULA"
+          # A re-run of this workflow run resumes where the last attempt stopped.
+          if ! git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git switch -c "$branch"
+            git add "manifests/releases/$FORMULA.json" "Formula/$FORMULA.rb"
+            git commit -m "$FORMULA $VERSION: add bottles"
+            git push origin "$branch"
+          fi
+          if [[ -z "$(gh pr list --state all --head "$branch" --json number --jq '.[].number')" ]]; then
+            gh pr create --base main --head "$branch" --title "$FORMULA $VERSION: add bottles" \
+              --body "Bottles built and pour-tested by run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID, hosted on release $FORMULA-$VERSION."
+          fi
+          sha="$(git ls-remote origin "refs/heads/$branch" | cut -f1)"
+          if [[ "$(gh run list --workflow ci.yml --commit "$sha" --json databaseId --jq length)" == "0" ]]; then
+            gh workflow run ci.yml --ref "$branch" -f formulae="$FORMULA"
+          fi
