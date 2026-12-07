@@ -67,6 +67,7 @@ def stable_releases(fetcher: Fetcher, repository: str, tag_pattern: str) -> list
             match = pattern.match(release.get("tag_name", ""))
             if not match:
                 continue
+            release["_repository"] = repository
             found.append((parse_version(match.group("version")), release))
         if len(batch) < 100:
             break
@@ -141,6 +142,11 @@ def find_asset(release: dict, name: str) -> dict:
     asset = hits[0]
     if asset.get("state", "uploaded") != "uploaded":
         raise SyncError(f"{name}: asset upload is not complete")
+    # The formula downloads from this URL, so it must be the canonical,
+    # tag-scoped release download location and nothing else.
+    expected = f"https://github.com/{release['_repository']}/releases/download/{release['tag_name']}/{name}"
+    if asset.get("browser_download_url") != expected:
+        raise SyncError(f"{name}: non-allowlisted download URL {asset.get('browser_download_url')!r}, expected {expected}")
     return asset
 
 
