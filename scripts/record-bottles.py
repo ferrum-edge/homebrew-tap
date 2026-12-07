@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from tap_common import SHA256_RE, SyncError, load_lock, write_lock  # noqa: E402
+from tap_common import SHA256_RE, SyncError, load_lock, load_products, write_lock  # noqa: E402
 
 
 def collect(paths: list[Path], formula: str, version: str) -> tuple[dict, int]:
@@ -41,7 +42,13 @@ def collect(paths: list[Path], formula: str, version: str) -> tuple[dict, int]:
                 if not SHA256_RE.match(digest):
                     raise SyncError(f"{path}: bad digest for {tag}")
                 cellar = bottle.get("cellar") if tag_info.get("cellar") is None else tag_info["cellar"]
-                files[tag] = {"cellar": str(cellar), "sha256": digest, "filename": tag_info.get("filename")}
+                # `filename` is the name Homebrew requests from root_url;
+                # `local_filename` (with `--`) is only the name on disk.
+                remote = tag_info.get("filename") or ""
+                expected = re.compile(rf"{re.escape(formula)}-{re.escape(version)}\.{re.escape(tag)}\.bottle(\.[0-9]+)?\.tar\.gz")
+                if not expected.fullmatch(remote):
+                    raise SyncError(f"{path}: missing or unexpected download filename {remote!r} for {tag}")
+                files[tag] = {"cellar": str(cellar), "sha256": digest, "filename": remote}
     if not files:
         raise SyncError("no bottles found")
     return files, rebuild or 0
@@ -55,6 +62,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.root_url.startswith("https://github.com/ferrum-edge/homebrew-tap/releases/download/"):
         parser.error("bottles must be hosted on this tap's GitHub releases")
+    products = load_products()
+    if not products.get(args.formula, {}).get("bottles"):
+        parser.error(f"{args.formula} does not render bottles (set \"bottles\": true in manifests/products.json)")
     lock = load_lock(args.formula)
     if lock is None:
         parser.error(f"no lock for {args.formula}")

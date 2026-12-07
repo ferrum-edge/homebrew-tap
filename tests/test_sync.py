@@ -60,6 +60,8 @@ class FakeFetcher:
         return copy.deepcopy(self._get(url))
 
     def json_or_none(self, url):
+        self.requested.append(url)
+        tap_common.check_url(url)
         return copy.deepcopy(self.routes.get(url)) if url in self.routes else None
 
     def text(self, url):
@@ -104,6 +106,7 @@ def edge_routes(releases_and_routes, commit=COMMIT):
         releases.append(release)
         routes.update(extra)
         routes[f"{API}/repos/ferrum-edge/ferrum-edge/git/ref/tags/{release['tag_name']}"] = {"object": {"type": "commit", "sha": commit}}
+        routes[f"{API}/repos/ferrum-edge/ferrum-edge/releases/tags/{release['tag_name']}"] = release
     routes[f"{API}/repos/ferrum-edge/ferrum-edge/releases?per_page=100&page=1"] = releases
     for path in ("LICENSE", "LICENSE-COMMERCIAL.md"):
         routes[f"https://raw.githubusercontent.com/ferrum-edge/ferrum-edge/{commit}/{path}"] = f"license text {path}".encode()
@@ -194,7 +197,7 @@ class SyncTests(TempLockDir):
 
     def test_verify_detects_moved_tag(self):
         self.run_sync(edge_routes([edge_release("1.2.0")]))
-        with self.assertRaisesRegex(tap_common.SyncError, "changed after publication"):
+        with self.assertRaisesRegex(tap_common.SyncError, "changed after the tap locked it"):
             self.run_sync(edge_routes([edge_release("1.2.0")], commit="b" * 40), verify=True)
 
     def test_verify_detects_replaced_asset(self):
@@ -207,8 +210,69 @@ class SyncTests(TempLockDir):
                 asset["digest"] = f"sha256:{sha(replaced)}"
             if asset["name"] == name + ".sha256":
                 routes[asset["browser_download_url"]] = f"{sha(replaced)}  {name}\n"
-        with self.assertRaisesRegex(tap_common.SyncError, "changed after publication"):
+        with self.assertRaisesRegex(tap_common.SyncError, "changed after the tap locked it"):
             self.run_sync(edge_routes([(release, routes)]), verify=True)
+
+    def test_verify_checks_the_locked_release_not_a_newer_one(self):
+        self.run_sync(edge_routes([edge_release("1.2.0")]))
+        before = tap_common.lock_path("ferrum-edge").read_text()
+        newer = edge_routes([edge_release("1.3.0"), edge_release("1.2.0")])
+        result, fetcher = self.run_sync(newer, verify=True)
+        self.assertEqual(result["status"], "verified")
+        self.assertIn(f"{API}/repos/ferrum-edge/ferrum-edge/releases/tags/v1.2.0", fetcher.requested)
+        self.assertFalse(any("v1.3.0" in url for url in fetcher.requested))
+        self.assertEqual(before, tap_common.lock_path("ferrum-edge").read_text())
+
+    def test_verify_fails_when_locked_release_is_gone(self):
+        self.run_sync(edge_routes([edge_release("1.2.0")]))
+        routes = edge_routes([edge_release("1.3.0")])
+        with self.assertRaisesRegex(tap_common.SyncError, "no longer exists"):
+            self.run_sync(routes, verify=True)
+
+    def test_verify_fails_when_locked_release_becomes_prerelease(self):
+        self.run_sync(edge_routes([edge_release("1.2.0")]))
+        routes = edge_routes([edge_release("1.2.0", prerelease=True)])
+        with self.assertRaisesRegex(tap_common.SyncError, "no longer a stable release"):
+            self.run_sync(routes, verify=True)
+
+    def test_relock_refreshes_derived_metadata_only(self):
+        self.run_sync(edge_routes([edge_release("1.2.0")]))
+        lock = tap_common.load_lock("ferrum-edge")
+        lock["release"]["published_at"] = "stale"
+        tap_common.write_lock("ferrum-edge", lock)
+        fetcher = FakeFetcher(edge_routes([edge_release("1.3.0"), edge_release("1.2.0")]))
+        result = sync.sync_product(fetcher, "ferrum-edge", self.products["ferrum-edge"], verify=False, write=True, relock=True)
+        self.assertEqual(result["status"], "relocked")
+        relocked = tap_common.load_lock("ferrum-edge")
+        self.assertEqual(relocked["version"], "1.2.0")
+        self.assertEqual(relocked["release"]["published_at"], "2026-12-01T00:00:00Z")
+
+    def test_relock_refuses_moved_tag(self):
+        self.run_sync(edge_routes([edge_release("1.2.0")]))
+        before = tap_common.lock_path("ferrum-edge").read_text()
+        fetcher = FakeFetcher(edge_routes([edge_release("1.2.0")], commit="b" * 40))
+        with self.assertRaisesRegex(tap_common.SyncError, "changed after the tap locked it"):
+            sync.sync_product(fetcher, "ferrum-edge", self.products["ferrum-edge"], verify=False, write=True, relock=True)
+        self.assertEqual(before, tap_common.lock_path("ferrum-edge").read_text())
+
+    def test_source_archive_refused_if_tag_moves_while_hashing(self):
+        product = self.products["ferrum-gitforgeops"]
+        repo = product["repository"]
+        tag, archive = "v1.0.1", b"source archive"
+        url = f"https://github.com/{repo}/archive/refs/tags/{tag}.tar.gz"
+        ref = f"{API}/repos/{repo}/git/ref/tags/{tag}"
+
+        class MovingTag(FakeFetcher):
+            def sha256(self, u):
+                result = super().sha256(u)
+                self.routes[ref] = {"object": {"type": "commit", "sha": "b" * 40}}
+                return result
+
+        fetcher = MovingTag({url: archive, ref: {"object": {"type": "commit", "sha": COMMIT}}})
+        with self.assertRaisesRegex(tap_common.SyncError, "tag moved while the source archive"):
+            sync.resolve_github_source(fetcher, product, {"tag_name": tag}, "1.0.1", COMMIT)
+        steady = FakeFetcher({url: archive, ref: {"object": {"type": "commit", "sha": COMMIT}}})
+        self.assertEqual(sync.resolve_github_source(steady, product, {"tag_name": tag}, "1.0.1", COMMIT)["source"]["sha256"], sha(archive))
 
     def test_lock_output_is_deterministic(self):
         self.run_sync(edge_routes([edge_release("1.2.0")]))
@@ -248,6 +312,36 @@ class ManifestTests(unittest.TestCase):
         evidence["targets"][0]["release_check"]["result"] = "fail"
         with self.assertRaisesRegex(tap_common.SyncError, "release check is 'fail'"):
             sync.check_anvil_evidence(evidence, commit="c" * 40, **kwargs)
+
+    def test_anvil_evidence_must_name_the_admitted_bytes(self):
+        name = "anvil-cli-1.0.0-aarch64-apple-darwin.tar.gz"
+        evidence = {
+            "format": "anvil-release-evidence",
+            "release": {"tag": "anvil-v1.0.0", "version": "1.0.0"},
+            "source": {"repository": "ferrum-edge/ferrum-anvil", "commit": "c" * 40},
+            "targets": [{
+                "target": "aarch64-apple-darwin",
+                "release_check": {"result": "pass"},
+                "artifacts": [{"name": name, "sha256": "1" * 64, "size": 10}],
+            }],
+        }
+        kwargs = dict(repository="ferrum-edge/ferrum-anvil", tag="anvil-v1.0.0", version="1.0.0", commit="c" * 40, targets=["aarch64-apple-darwin"])
+        sync.check_anvil_evidence(evidence, artifacts={"aarch64-apple-darwin": {name: ("1" * 64, 10)}}, **kwargs)
+        with self.assertRaisesRegex(tap_common.SyncError, "digest or size differs"):
+            sync.check_anvil_evidence(evidence, artifacts={"aarch64-apple-darwin": {name: ("2" * 64, 10)}}, **kwargs)
+        with self.assertRaisesRegex(tap_common.SyncError, "digest or size differs"):
+            sync.check_anvil_evidence(evidence, artifacts={"aarch64-apple-darwin": {name: ("1" * 64, 11)}}, **kwargs)
+        with self.assertRaisesRegex(tap_common.SyncError, "does not list"):
+            sync.check_anvil_evidence(evidence, artifacts={"aarch64-apple-darwin": {"other.tar.gz": ("1" * 64, 10)}}, **kwargs)
+        with self.assertRaisesRegex(tap_common.SyncError, "no target x86_64-apple-darwin"):
+            sync.check_anvil_evidence(evidence, **{**kwargs, "targets": ["aarch64-apple-darwin", "x86_64-apple-darwin"]})
+
+    def test_desktop_requires_both_mac_evidence_targets(self):
+        products = tap_common.load_products()
+        self.assertEqual(
+            sorted(products["ferrum-anvil-desktop"]["release_evidence"]["targets"]),
+            ["aarch64-apple-darwin", "x86_64-apple-darwin"],
+        )
 
 
 class GenerateTests(unittest.TestCase):
@@ -326,7 +420,7 @@ class RecordBottleTests(unittest.TestCase):
     def test_collect_rejects_other_formula_and_version(self):
         tmp = Path(tempfile.mkdtemp())
         try:
-            data = {"ferrum-edge/tap/ferrum-gitforgeops": {"formula": {"pkg_version": "1.0.1"}, "bottle": {"rebuild": 0, "cellar": ":any_skip_relocation", "tags": {"arm64_tahoe": {"sha256": "4" * 64, "filename": "x.tar.gz"}}}}}
+            data = {"ferrum-edge/tap/ferrum-gitforgeops": {"formula": {"pkg_version": "1.0.1"}, "bottle": {"rebuild": 0, "cellar": ":any_skip_relocation", "tags": {"arm64_tahoe": {"sha256": "4" * 64, "filename": "ferrum-gitforgeops-1.0.1.arm64_tahoe.bottle.tar.gz"}}}}}
             path = tmp / "b.json"
             path.write_text(json.dumps(data))
             files, rebuild = record.collect([path], "ferrum-gitforgeops", "1.0.1")
@@ -335,6 +429,11 @@ class RecordBottleTests(unittest.TestCase):
                 record.collect([path], "ferrum-gitforgeops", "2.0.0")
             with self.assertRaisesRegex(tap_common.SyncError, "not ferrum-edge"):
                 record.collect([path], "ferrum-edge", "1.0.1")
+            for bad in ("../../x.bottle.tar.gz", "ferrum-gitforgeops--1.0.1.arm64_tahoe.bottle.tar.gz", "other-1.0.1.arm64_tahoe.bottle.tar.gz"):
+                data["ferrum-edge/tap/ferrum-gitforgeops"]["bottle"]["tags"]["arm64_tahoe"]["filename"] = bad
+                path.write_text(json.dumps(data))
+                with self.assertRaisesRegex(tap_common.SyncError, "unexpected download filename"):
+                    record.collect([path], "ferrum-gitforgeops", "1.0.1")
         finally:
             shutil.rmtree(tmp)
 

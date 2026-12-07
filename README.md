@@ -32,10 +32,19 @@ Only platforms that upstream builds and this tap's CI installs and tests are lis
 | `ferrum-edge` | `ferrum-edge` | yes | yes | yes | yes | Upstream release binary, SHA-256 verified |
 | `ferrum-anvil-cli` | `anvil` | yes | yes | yes | no upstream build | Upstream release archive, SHA-256 verified |
 | `ferrum-migration` | `ferrum-migrate` | yes | yes | yes | yes | PyPI sdist in a private Python 3.13 virtualenv |
-| `ferrum-gitforgeops` | `gitforgeops` | yes | yes | yes | yes | Built from the tagged source (bottles when published) |
-| `ferrum-anvil-desktop` | `ferrum-anvil-desktop` | yes | yes | n/a | n/a | Built from the tagged source on your Mac (bottles when published) |
+| `ferrum-gitforgeops` | `gitforgeops` | yes | no (see below) | yes | yes | Built from the tagged source (bottles when published) |
+| `ferrum-anvil-desktop` | `ferrum-anvil-desktop` | yes | no (see below) | n/a | n/a | Built from the tagged source on your Mac (bottles when published) |
 
 Apple Silicon Macs get native ARM64 builds; Rosetta is never required.
+
+**Intel Macs.** Homebrew moved Intel macOS to its
+[Tier 3](https://docs.brew.sh/Support-Tiers#tier-3) in September 2026 and no longer publishes Intel
+macOS bottles of anything, so every dependency builds from source. Ferrum Edge and Anvil CLI are
+single prebuilt binaries and are unaffected. Migration builds Homebrew's Python first, which adds
+roughly 20 minutes to the first install. GitForgeOps and Anvil Desktop would first build Rust, LLVM
+and Node from source, which takes hours, so the formulae require Apple Silicon. On an Intel Mac, use the
+upstream [Anvil Desktop x86_64 DMG](https://github.com/ferrum-edge/ferrum-anvil/releases) or the
+[GitForgeOps container image](https://ferrumedge.com/gitops.html).
 
 Linux-only Ferrum Edge capabilities (eBPF capture, the CNI plugin, the node agent, kTLS) are not
 available on macOS. Install those through the
@@ -71,6 +80,9 @@ brew tap ferrum-edge/tap
 brew trust --formula ferrum-edge/tap/ferrum-edge   # one formula
 brew trust ferrum-edge/tap                         # every current and future formula in this tap
 ```
+
+`brew uninstall ferrum-edge/tap/<formula>` also removes that formula's trust unless you trusted the
+whole tap; installing it again by its fully qualified name trusts it again.
 
 You never need to disable trust enforcement. See [Homebrew's Tap Trust page](https://docs.brew.sh/Tap-Trust).
 

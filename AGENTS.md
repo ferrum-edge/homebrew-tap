@@ -27,6 +27,7 @@ python3 -I -m unittest discover -s tests -v       # offline unit tests
 python3 -I scripts/generate-formulae.py --check   # generated output is current
 scripts/validate-formulae.sh                      # ruby -c, brew style, audit, readall
 GITHUB_TOKEN=$(gh auth token) python3 -I scripts/sync-releases.py --verify
+GITHUB_TOKEN=$(gh auth token) python3 -I scripts/sync-releases.py --relock --product X  # after changing what locks record
 python3 -I scripts/verify-artifacts.py
 tests/docker-linux.sh ferrum-edge                 # Linux lifecycle in Docker
 ```

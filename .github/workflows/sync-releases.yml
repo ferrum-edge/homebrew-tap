@@ -96,24 +96,32 @@ jobs:
         if: steps.sync.outputs.status == 'updated'
         env:
           PRODUCT: ${{ matrix.product }}
+          VERSION: ${{ steps.sync.outputs.version }}
         run: |
           git add "manifests/releases/$PRODUCT.json" "Formula/$PRODUCT.rb"
           # Only this product's lock and formula may change.
           unexpected="$(git status --porcelain | grep -vE " (manifests/releases/$PRODUCT\.json|Formula/$PRODUCT\.rb|summary\.json)$" || true)"
           if [[ -n "$unexpected" ]]; then echo "::error::unexpected changes: $unexpected"; exit 1; fi
           git diff --cached --binary > sync.patch
+          echo "$VERSION" > version.txt
 
       - name: Upload patch
         if: steps.sync.outputs.status == 'updated'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sync-${{ matrix.product }}
-          path: sync.patch
+          path: |
+            sync.patch
+            version.txt
           retention-days: 7
 
   pull-request:
     name: Pull request for ${{ matrix.product }}
     needs: [plan, resolve]
+    # Each product publishes on its own: one product's failed validation (for
+    # example a PyPI upload that lags its GitHub release) must not hold back
+    # the others. A product whose resolver failed uploads no patch and skips.
+    if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -152,6 +160,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: tap
+          # The current main, not the commit this run started from: the
+          # decisions below must see releases merged while it was running.
+          ref: main
           token: ${{ steps.app.outputs.token || github.token }}
           persist-credentials: true
 
@@ -161,25 +172,89 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           USED_APP: ${{ steps.app.outputs.token != '' }}
+          # Listing and dispatching workflow runs needs the workflow token's
+          # actions permission, which the App token deliberately lacks.
+          ACTIONS_TOKEN: ${{ github.token }}
           PRODUCT: ${{ matrix.product }}
         run: |
           set -euo pipefail
-          git apply --index ../sync.patch
-          version="$(python3 -I -c "import json; print(json.load(open('manifests/releases/$PRODUCT.json'))['version'])")"
+          version="$(cat ../version.txt)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad version $version"; exit 1; }
           branch="sync/$PRODUCT-$version"
+          # vercmp A B: prints -1, 0 or 1 comparing X.Y.Z versions numerically.
+          vercmp() { python3 -I -c 'import sys; a, b = (tuple(map(int, v.split("."))) for v in sys.argv[1:3]); print((a > b) - (a < b))' "$1" "$2"; }
 
-          # No duplicates: an open PR or an existing branch for this exact
-          # version means the work is already in review.
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-            echo "Branch $branch already exists; nothing to do."
+          # Never move main backwards or sideways.
+          on_main="$(python3 -I -c "import json; print(json.load(open('manifests/releases/$PRODUCT.json'))['version'])")"
+          if [[ "$(vercmp "$version" "$on_main")" != "1" ]]; then
+            echo "main already has $PRODUCT $on_main; $version is not newer. Nothing to do."
+            exit 0
+          fi
+          # Sync pull requests are this repository's own branches into main;
+          # a fork's pull request with a matching branch name is ignored. A
+          # failed lookup fails the job (assignments propagate errors).
+          own_prs() {  # $1: state; prints "number state head" lines
+            gh pr list --state "$1" --base main --limit 200 --json number,state,headRefName,isCrossRepository \
+              --jq ".[] | select((.isCrossRepository | not) and (.headRefName | startswith(\"sync/$PRODUCT-\"))) | \"\(.number) \(.state) \(.headRefName)\""
+          }
+          open_prs="$(own_prs open)"
+
+          # A newer release already in review wins over this one.
+          newest_open=""
+          while read -r _ _ head; do
+            v="${head#"sync/$PRODUCT-"}"
+            [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+            if [[ -z "$newest_open" || "$(vercmp "$v" "$newest_open")" == "1" ]]; then newest_open="$v"; fi
+          done <<<"$open_prs"
+          if [[ -n "$newest_open" && "$(vercmp "$newest_open" "$version")" == "1" ]]; then
+            echo "A pull request for $PRODUCT $newest_open is already open; not proposing $version."
             exit 0
           fi
 
+          dispatch_ci() {
+            # Start CI on the branch explicitly; its check runs attach to the
+            # pull request's head commit.
+            GH_TOKEN="$ACTIONS_TOKEN" gh workflow run ci.yml --ref "$branch" -f formulae="$PRODUCT"
+          }
+
+          # Take only the validated lock from the resolver and render the
+          # formula with main's current templates (pure text generation).
+          git apply --index --include="manifests/releases/$PRODUCT.json" ../sync.patch
+          python3 -I scripts/generate-formulae.py --product "$PRODUCT"
+          git add "Formula/$PRODUCT.rb"
+          if [[ -n "$(git status --porcelain | grep -vE "^M  (manifests/releases/$PRODUCT\.json|Formula/$PRODUCT\.rb)$" || true)" ]]; then
+            echo "::error::unexpected changes:"; git status --porcelain; exit 1
+          fi
           git config user.name "ferrum-edge-tap-sync[bot]"
           git config user.email "ferrum-edge-tap-sync@users.noreply.github.com"
-          git switch -c "$branch"
-          git commit -m "$PRODUCT $version" -m "Synchronized from the upstream $version release by .github/workflows/sync-releases.yml."
-          git push origin "$branch"
+
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            # An earlier run pushed this version. Finish whatever it left
+            # undone instead of skipping it forever.
+            git fetch -q origin "$branch"
+            if ! git diff --quiet --cached "origin/$branch" -- "manifests/releases/$PRODUCT.json" "Formula/$PRODUCT.rb"; then
+              echo "::error::Branch $branch exists with different content; a maintainer must reconcile it."
+              exit 1
+            fi
+            prs="$(own_prs all | awk -v b="$branch" '$3 == b {print $1, $2}')"
+            if grep -q " OPEN$" <<<"$prs"; then
+              number="$(grep " OPEN$" <<<"$prs" | head -1 | cut -d' ' -f1)"
+              # CI must have run on the branch's current head commit.
+              head_sha="$(git rev-parse "origin/$branch")"
+              runs="$(GH_TOKEN="$ACTIONS_TOKEN" gh run list --workflow ci.yml --commit "$head_sha" --json databaseId --jq length)"
+              if [[ "$runs" == "0" ]]; then dispatch_ci; fi
+              echo "Pull request #$number for $branch is open."
+              exit 0
+            elif [[ -n "$prs" ]]; then
+              echo "A pull request for $branch was already closed or merged ($prs); not reopening it."
+              exit 0
+            fi
+            echo "Branch $branch has no pull request; opening one."
+          else
+            git switch -c "$branch"
+            git commit -m "$PRODUCT $version" -m "Synchronized from the upstream $version release by .github/workflows/sync-releases.yml."
+            git push origin "$branch"
+          fi
 
           body="$(python3 -I - "$PRODUCT" <<'PY'
           import json, sys
@@ -201,14 +276,16 @@ jobs:
           url="$(gh pr create --base main --head "$branch" --title "$PRODUCT $version" --body "$body")"
           echo "Opened $url"
 
-          # Close older sync PRs for the same product: this one supersedes them.
-          gh pr list --state open --search "head:sync/$PRODUCT-" --json number,headRefName \
-            --jq ".[] | select(.headRefName != \"$branch\") | .number" |
-            while read -r n; do gh pr close "$n" --comment "Superseded by $url" --delete-branch; done
+          # Close strictly older sync PRs for the same product: this one
+          # supersedes them. Newer ones were ruled out above.
+          open_prs="$(own_prs open)"
+          while read -r n _ head; do
+            v="${head#"sync/$PRODUCT-"}"
+            [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+            if [[ "$(vercmp "$v" "$version")" == "-1" ]]; then
+              gh pr close "$n" --comment "Superseded by $url" --delete-branch
+            fi
+          done <<<"$open_prs"
 
-          # Pushes made with the default token do not trigger workflows, so
-          # start CI on the branch explicitly; its check runs attach to the
-          # pull request's head commit.
-          if [[ "$USED_APP" != "true" ]]; then
-            gh workflow run ci.yml --ref "$branch" -f formulae="$PRODUCT"
-          fi
+          # App-token pushes trigger CI themselves; default-token pushes do not.
+          if [[ "$USED_APP" != "true" ]]; then dispatch_ci; fi

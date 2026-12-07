@@ -44,6 +44,12 @@ jobs:
       - name: Formulae are generated from the committed locks
         run: python3 -I scripts/generate-formulae.py --check
 
+      - name: No formula moves to a lower version
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 -I scripts/check-no-regression.py "$BASE"
+
       - name: Set up Homebrew
         uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # 2026.11.30.1
 
@@ -124,6 +130,12 @@ jobs:
           # Upstream publishes no Linux ARM64 Anvil CLI build.
           - formula: ferrum-anvil-cli
             runner: ubuntu-24.04-arm
+          # Source builds need Homebrew's Rust (and Node), which has no Intel
+          # macOS bottles (Tier 3); the formulae require ARM64 on macOS.
+          - formula: ferrum-gitforgeops
+            runner: macos-15-intel
+          - formula: ferrum-anvil-desktop
+            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     # No credentials beyond read access: this job executes downloaded binaries.
@@ -139,13 +151,48 @@ jobs:
       - name: Set up Homebrew
         uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # 2026.11.30.1
 
+      # The Intel macOS image ships a python.org Python whose /usr/local/bin
+      # symlinks block `brew link python@3.13` (Homebrew shares /usr/local on
+      # Intel). Runner hygiene only; nothing a user's Mac needs.
+      - name: Clear the Intel runner image's conflicting links
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: |
+          find /usr/local/bin -maxdepth 1 -lname '*/Library/Frameworks/Python.framework/*' -print -delete
+          # The image also links an old openssl@1.1 (through /usr/local/opt, so
+          # `brew unlink` misses them) over paths openssl@3 needs.
+          find /usr/local/bin /usr/local/include /usr/local/lib /usr/local/share /usr/local/etc \
+            -type l -lname '*openssl@1.1*' -print -delete 2>/dev/null || true
+
       - name: Install, test, upgrade and uninstall
         env:
           BASE: ${{ github.event.pull_request.base.sha || 'HEAD~1' }}
           FORMULA: ${{ matrix.formula }}
         run: |
           {
-            echo "| Formula | Platform | Version | Source | Install time | Keg size | Upgrade | Dependencies |"
-            echo "|---|---|---|---|---|---|---|---|"
+            echo "| Formula | Platform | Version | Source | Install time | Keg size | Upgrade | Data retained | Dependencies |"
+            echo "|---|---|---|---|---|---|---|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
           tests/lifecycle.sh "$FORMULA" "$BASE"
+
+  # The one check to require in branch protection. Matrix job names depend on
+  # which formulae a change touches, so requiring them individually would
+  # block pull requests that never create some of them.
+  install-result:
+    name: Install matrix result
+    needs: [static, install]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every selected install job passed
+        env:
+          STATIC: ${{ needs.static.result }}
+          INSTALL: ${{ needs.install.result }}
+          SELECTED: ${{ needs.static.outputs.formulae }}
+        run: |
+          echo "static=$STATIC install=$INSTALL selected=$SELECTED"
+          [[ "$STATIC" == "success" ]] || exit 1
+          # Nothing to install (e.g. docs-only change): the matrix is skipped.
+          if [[ "$SELECTED" == "[]" ]]; then [[ "$INSTALL" == "skipped" ]]; exit; fi
+          [[ "$INSTALL" == "success" ]]

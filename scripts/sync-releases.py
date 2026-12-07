@@ -172,7 +172,9 @@ def attestation_present(fetcher: Fetcher, repository: str, digest: str) -> bool:
 # --------------------------------------------------------------------------
 
 
-def check_anvil_evidence(evidence: dict, *, repository: str, tag: str, version: str, commit: str, targets: list[str]) -> dict:
+def check_anvil_evidence(
+    evidence: dict, *, repository: str, tag: str, version: str, commit: str, targets: list[str], artifacts: dict | None = None
+) -> dict:
     if evidence.get("format") != "anvil-release-evidence":
         raise SyncError("release-evidence.json: unexpected format")
     release = evidence.get("release", {})
@@ -193,6 +195,13 @@ def check_anvil_evidence(evidence: dict, *, repository: str, tag: str, version: 
         if result != "pass":
             raise SyncError(f"release-evidence.json: {target} release check is {result!r}")
         checked[target] = {"release_check": result, "platform_signed": bool(entry.get("signed"))}
+        # The evidence must name the very bytes the tap admits.
+        for name, (digest, size) in (artifacts or {}).get(target, {}).items():
+            listed = [a for a in entry.get("artifacts", []) if a.get("name") == name]
+            if len(listed) != 1:
+                raise SyncError(f"release-evidence.json: {target} does not list {name}")
+            if listed[0].get("sha256") != digest or listed[0].get("size") != size:
+                raise SyncError(f"release-evidence.json: {name} digest or size differs from the release asset")
     return {
         "asset": "release-evidence.json",
         "build_run": evidence.get("build", {}).get("run_url"),
@@ -238,12 +247,18 @@ def resolve_github_binary(fetcher: Fetcher, product: dict, release: dict, versio
     if files:
         result["files"] = files
     if "release_evidence" in product:
-        targets = [spec["evidence_target"] for spec in product["platforms"].values() if "evidence_target" in spec]
-        result["evidence"] = load_evidence(fetcher, product, release, version, commit, targets)
+        bound: dict[str, dict] = {}
+        for platform, spec in product["platforms"].items():
+            if "evidence_target" in spec:
+                art = artifacts[platform]
+                bound.setdefault(spec["evidence_target"], {})[art["asset"]] = (art["sha256"], art["size"])
+        result["evidence"] = load_evidence(fetcher, product, release, version, commit, sorted(bound), bound)
     return result
 
 
-def load_evidence(fetcher: Fetcher, product: dict, release: dict, version: str, commit: str, targets: list[str]) -> dict:
+def load_evidence(
+    fetcher: Fetcher, product: dict, release: dict, version: str, commit: str, targets: list[str], artifacts: dict | None = None
+) -> dict:
     asset = find_asset(release, product["release_evidence"]["asset"])
     evidence = json.loads(fetcher.text(asset["browser_download_url"]))
     return check_anvil_evidence(
@@ -253,6 +268,7 @@ def load_evidence(fetcher: Fetcher, product: dict, release: dict, version: str, 
         version=version,
         commit=commit,
         targets=targets,
+        artifacts=artifacts,
     )
 
 
@@ -260,9 +276,17 @@ def resolve_github_source(fetcher: Fetcher, product: dict, release: dict, versio
     tag = release["tag_name"]
     url = f"https://github.com/{product['repository']}/archive/refs/tags/{tag}.tar.gz"
     digest, size = fetcher.sha256(url)
+    # The archive is addressed by tag: make sure the tag did not move while it
+    # was being hashed, so the digest belongs to the recorded commit. (`--verify`
+    # re-checks both later; Homebrew enforces the digest at install.)
+    if tag_commit(fetcher, product["repository"], tag) != commit:
+        raise SyncError(f"{product['repository']}@{tag}: tag moved while the source archive was being hashed")
     result: dict[str, Any] = {"source": {"url": url, "sha256": digest, "size": size}}
     if "release_evidence" in product:
-        result["evidence"] = load_evidence(fetcher, product, release, version, commit, [])
+        # Source builds still require that upstream's own release checks
+        # passed for the targets the formula builds.
+        targets = product["release_evidence"].get("targets", [])
+        result["evidence"] = load_evidence(fetcher, product, release, version, commit, targets)
     return result
 
 
@@ -332,7 +356,50 @@ def resolve(fetcher: Fetcher, formula: str, product: dict, release: dict, versio
 IMMUTABLE_FIELDS = ("tag", "commit", "artifacts", "source", "files", "resources")
 
 
-def sync_product(fetcher: Fetcher, formula: str, product: dict, *, verify: bool, write: bool) -> dict:
+def verify_locked(fetcher: Fetcher, formula: str, product: dict, *, relock: bool = False) -> dict:
+    """Re-resolve exactly the locked release and fail if anything about it moved.
+
+    Read-only: never writes the lock, and ignores newer upstream releases, so a
+    pending upstream update cannot mask a problem with what users install today.
+
+    With relock=True, the immutable fields (tag, commit, artifact and file
+    digests) must still match, and the lock is rewritten with freshly derived
+    metadata such as release evidence. Used when the tap's own checks change.
+    """
+    current = load_lock(formula)
+    if current is None:
+        raise SyncError(f"{formula}: no lock to verify")
+    repository = product["repository"]
+    release = fetcher.json_or_none(f"{API}/repos/{repository}/releases/tags/{current['tag']}")
+    if not release:
+        raise SyncError(f"{formula}: locked release {current['tag']} no longer exists")
+    if release.get("draft") or release.get("prerelease"):
+        raise SyncError(f"{formula}: locked release {current['tag']} is no longer a stable release")
+    match = re.match(product["tag_pattern"], release.get("tag_name", ""))
+    if not match or match.group("version") != current["version"]:
+        raise SyncError(f"{formula}: locked tag {current['tag']} does not match version {current['version']}")
+    release["_repository"] = repository
+    resolved = resolve(fetcher, formula, product, release, current["version"])
+    for field in IMMUTABLE_FIELDS + (() if relock else ("evidence",)):
+        if current.get(field) != resolved.get(field):
+            raise SyncError(f"{formula} {current['version']}: upstream {field} changed after the tap locked it")
+    status = {"formula": formula, "from": current["version"], "to": current["version"], "status": "verified"}
+    if relock:
+        if "bottle" in current:
+            resolved["bottle"] = current["bottle"]
+        status["status"] = "unchanged" if resolved == current else "relocked"
+        status["lock"] = resolved
+    return status
+
+
+def sync_product(fetcher: Fetcher, formula: str, product: dict, *, verify: bool, write: bool, relock: bool = False) -> dict:
+    if verify:
+        return verify_locked(fetcher, formula, product)
+    if relock:
+        status = verify_locked(fetcher, formula, product, relock=True)
+        if write and status["status"] == "relocked":
+            write_lock(formula, status["lock"])
+        return status
     current = load_lock(formula)
     releases = stable_releases(fetcher, product["repository"], product["tag_pattern"])
     if not releases:
@@ -348,23 +415,13 @@ def sync_product(fetcher: Fetcher, formula: str, product: dict, *, verify: bool,
                 f"{formula}: newest stable upstream release is {newest_text}, older than the tap's {current['version']}. "
                 "Refusing to regress; investigate a deleted or retagged release."
             )
-        if newest == locked and not verify:
+        if newest == locked:
             status["status"] = "unchanged"
             return status
 
     resolved = resolve(fetcher, formula, product, release, newest_text)
-    if current and current["version"] == newest_text:
-        # Same version: the recorded artifacts must not have changed.
-        for field in IMMUTABLE_FIELDS:
-            if current.get(field) != resolved.get(field):
-                raise SyncError(f"{formula} {newest_text}: upstream {field} changed after publication; refusing to update")
-        resolved["bottle"] = current.get("bottle")
-        status["status"] = "verified"
-    else:
-        status["status"] = "updated"
-    if resolved.get("bottle") is None:
-        resolved.pop("bottle", None)
-    if write and status["status"] == "updated":
+    status["status"] = "updated"
+    if write:
         write_lock(formula, resolved)
     status["lock"] = resolved
     return status
@@ -373,10 +430,17 @@ def sync_product(fetcher: Fetcher, formula: str, product: dict, *, verify: bool,
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--product", action="append", help="formula name to sync (repeatable; default: all)")
-    parser.add_argument("--verify", action="store_true", help="re-resolve unchanged versions and fail if anything moved")
+    parser.add_argument("--verify", action="store_true", help="re-resolve exactly the locked releases (read-only) and fail if anything moved")
     parser.add_argument("--check", action="store_true", help="report available updates without writing; exit 3 if any")
+    parser.add_argument(
+        "--relock",
+        action="store_true",
+        help="re-resolve the locked releases; if tag, commit and digests are unchanged, rewrite derived metadata (e.g. evidence)",
+    )
     parser.add_argument("--summary", type=Path, help="write a JSON summary of results here")
     args = parser.parse_args(argv)
+    if sum((args.verify, args.check, args.relock)) > 1:
+        parser.error("--verify, --check and --relock are mutually exclusive")
 
     products = load_products()
     selected = args.product or sorted(products)
@@ -388,7 +452,9 @@ def main(argv: list[str] | None = None) -> int:
     results, failed = [], False
     for formula in selected:
         try:
-            result = sync_product(fetcher, formula, products[formula], verify=args.verify, write=not args.check)
+            result = sync_product(
+                fetcher, formula, products[formula], verify=args.verify, write=not (args.check or args.verify), relock=args.relock
+            )
         except SyncError as err:
             failed = True
             result = {"formula": formula, "status": "error", "error": str(err)}

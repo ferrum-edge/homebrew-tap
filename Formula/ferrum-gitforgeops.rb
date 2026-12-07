@@ -17,6 +17,13 @@ class FerrumGitforgeops < Formula
 
   uses_from_macos "git"
 
+  on_macos do
+    # Homebrew publishes no Intel macOS bottles (Tier 3 since September 2026),
+    # so Rust and LLVM would build from source for hours first. Not tested,
+    # so not offered; Intel Macs can use the container image instead.
+    depends_on arch: :arm64
+  end
+
   def install
     # Upstream publishes no native executables yet (container images are the
     # primary deployment), so build the exact tagged source. std_cargo_args
@@ -35,14 +42,60 @@ class FerrumGitforgeops < Formula
       images and GitHub Actions workflows. This formula is for local validation,
       planning and diagnostics.
 
-      `gitforgeops validate`, `plan` and `review` call the Ferrum Edge validator
-      (`ferrum-edge` on PATH, or FERRUM_EDGE_BINARY_PATH) and accept only the
-      validator build your repository pins in .github/ferrum-edge-checksums.txt.
+      `gitforgeops validate`, `plan` and `review` run the Ferrum Edge validator
+      (`ferrum-edge` on PATH, or FERRUM_EDGE_BINARY_PATH). Use the release your
+      repository pins: its workflows and `gitforgeops doctor` check the validator
+      against .github/ferrum-edge-checksums.txt.
     EOS
   end
 
   test do
     assert_match "gitforgeops #{version}", shell_output("#{bin}/gitforgeops version")
     assert_match "\"version\"", shell_output("#{bin}/gitforgeops version --format json")
+
+    # A minimal GitOps repository, validated offline: no gateway, no
+    # credentials, no network.
+    ENV["FERRUM_ENV"] = "local"
+    system "git", "init", "--quiet"
+    (testpath/".gitforgeops/config.yaml").write <<~YAML
+      version: 1
+      environments:
+        local:
+          live_review: false
+          apply_strategy: incremental
+          ownership:
+            mode: shared
+    YAML
+    proxy = <<~YAML
+      kind: Proxy
+      spec:
+        id: "proxy-example"
+        name: "Example"
+        listen_path: "/example"
+        backend_scheme: http
+        backend_host: "127.0.0.1"
+        backend_port: 8080
+        strip_listen_path: true
+        auth_mode: single
+    YAML
+    (testpath/"resources/ferrum/proxies/example.yaml").write proxy
+
+    # Without the Ferrum Edge validator, validation must fail closed.
+    ENV["FERRUM_EDGE_BINARY_PATH"] = (testpath/"no-ferrum-edge").to_s
+    refute_match "Validation passed", shell_output("#{bin}/gitforgeops validate 2>&1", 1)
+
+    # With Ferrum Edge from this tap installed (this tap's CI installs it
+    # first), run the real validator. It is deliberately not a dependency:
+    # Homebrew would then refuse to install GitForgeOps until the user also
+    # trusted the second formula.
+    validator = HOMEBREW_PREFIX/"opt/ferrum-edge/bin/ferrum-edge"
+    return unless validator.executable?
+
+    ENV["FERRUM_EDGE_BINARY_PATH"] = validator.to_s
+    assert_match "Validation passed", shell_output("#{bin}/gitforgeops validate 2>&1")
+
+    # A configuration the gateway would reject must fail validation.
+    (testpath/"resources/ferrum/proxies/duplicate.yaml").write proxy.sub("proxy-example", "proxy-duplicate")
+    assert_match "duplicate listen_path", shell_output("#{bin}/gitforgeops validate 2>&1", 1)
   end
 end

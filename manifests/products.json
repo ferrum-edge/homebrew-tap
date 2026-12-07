@@ -9,26 +9,39 @@
       "platforms": {
         "macos_arm64": {
           "asset": "ferrum-edge-macos-aarch64",
-          "checksum": { "type": "sidecar", "asset": "ferrum-edge-macos-aarch64.sha256" }
+          "checksum": {
+            "type": "sidecar",
+            "asset": "ferrum-edge-macos-aarch64.sha256"
+          }
         },
         "macos_x86_64": {
           "asset": "ferrum-edge-macos-x86_64",
-          "checksum": { "type": "sidecar", "asset": "ferrum-edge-macos-x86_64.sha256" }
+          "checksum": {
+            "type": "sidecar",
+            "asset": "ferrum-edge-macos-x86_64.sha256"
+          }
         },
         "linux_arm64": {
           "asset": "ferrum-edge-linux-aarch64",
-          "checksum": { "type": "sidecar", "asset": "ferrum-edge-linux-aarch64.sha256" }
+          "checksum": {
+            "type": "sidecar",
+            "asset": "ferrum-edge-linux-aarch64.sha256"
+          }
         },
         "linux_x86_64": {
           "asset": "ferrum-edge-linux-x86_64",
-          "checksum": { "type": "sidecar", "asset": "ferrum-edge-linux-x86_64.sha256" }
+          "checksum": {
+            "type": "sidecar",
+            "asset": "ferrum-edge-linux-x86_64.sha256"
+          }
         }
       },
       "files": {
         "license": "LICENSE",
         "license_commercial": "LICENSE-COMMERCIAL.md"
       },
-      "attestations": "optional"
+      "attestations": "optional",
+      "bottles": true
     },
     "ferrum-anvil-cli": {
       "kind": "github-binary",
@@ -37,28 +50,48 @@
       "platforms": {
         "macos_arm64": {
           "asset": "anvil-cli-{version}-aarch64-apple-darwin.tar.gz",
-          "checksum": { "type": "manifest", "asset": "SHA256SUMS" },
+          "checksum": {
+            "type": "manifest",
+            "asset": "SHA256SUMS"
+          },
           "evidence_target": "aarch64-apple-darwin"
         },
         "macos_x86_64": {
           "asset": "anvil-cli-{version}-x86_64-apple-darwin.tar.gz",
-          "checksum": { "type": "manifest", "asset": "SHA256SUMS" },
+          "checksum": {
+            "type": "manifest",
+            "asset": "SHA256SUMS"
+          },
           "evidence_target": "x86_64-apple-darwin"
         },
         "linux_x86_64": {
           "asset": "anvil-cli-{version}-x86_64-unknown-linux-gnu.tar.gz",
-          "checksum": { "type": "manifest", "asset": "SHA256SUMS" },
+          "checksum": {
+            "type": "manifest",
+            "asset": "SHA256SUMS"
+          },
           "evidence_target": "x86_64-unknown-linux-gnu"
         }
       },
-      "release_evidence": { "asset": "release-evidence.json", "format": "anvil-release-evidence" },
-      "attestations": "optional"
+      "release_evidence": {
+        "asset": "release-evidence.json",
+        "format": "anvil-release-evidence"
+      },
+      "attestations": "optional",
+      "bottles": true
     },
     "ferrum-anvil-desktop": {
       "kind": "github-source",
       "repository": "ferrum-edge/ferrum-anvil",
       "tag_pattern": "^anvil-v(?P<version>\\d+\\.\\d+\\.\\d+)$",
-      "release_evidence": { "asset": "release-evidence.json", "format": "anvil-release-evidence" },
+      "release_evidence": {
+        "asset": "release-evidence.json",
+        "format": "anvil-release-evidence",
+        "targets": [
+          "aarch64-apple-darwin",
+          "x86_64-apple-darwin"
+        ]
+      },
       "bottles": true
     },
     "ferrum-migration": {
@@ -66,10 +99,24 @@
       "repository": "ferrum-edge/ferrum-migration",
       "tag_pattern": "^v(?P<version>\\d+\\.\\d+\\.\\d+)$",
       "pypi_project": "ferrum-migration",
-      "release_checksum": { "type": "manifest", "asset": "SHA256SUMS" },
+      "release_checksum": {
+        "type": "manifest",
+        "asset": "SHA256SUMS"
+      },
       "python_resources": [
-        { "name": "pyyaml", "pypi_project": "PyYAML", "version": "6.0.4" }
-      ]
+        {
+          "name": "pyyaml",
+          "pypi_project": "PyYAML",
+          "version": "6.0.4"
+        },
+        {
+          "name": "setuptools",
+          "pypi_project": "setuptools",
+          "version": "84.2.1",
+          "build_only": true
+        }
+      ],
+      "bottles": true
     },
     "ferrum-gitforgeops": {
       "kind": "github-source",

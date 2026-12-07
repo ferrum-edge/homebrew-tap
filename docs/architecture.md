@@ -39,17 +39,27 @@ generator renders from the lock. Existing upstream archives are never renamed in
 ## Verification chain for one artifact
 
 1. The release is published, not a draft or prerelease, and its tag matches the product's pattern.
-2. The tag resolves to a commit, recorded in the lock.
+2. The tag resolves to a commit, recorded in the lock. For source archives (which GitHub serves by
+   tag), the tag is resolved again after hashing, so the digest belongs to that commit.
 3. The download URL is exactly `https://github.com/<repo>/releases/download/<tag>/<asset>`.
 4. GitHub's server-side SHA-256 digest for the asset equals the digest in the release's own
    checksum file (`<asset>.sha256` or `SHA256SUMS`). For PyPI, the PyPI digest equals the GitHub
    release's `SHA256SUMS` entry for the same sdist.
 5. Anvil's `release-evidence.json` names the same tag and commit and a passing release check for
-   every target the formula ships.
+   every target the formula ships, and, for Anvil CLI, lists each admitted archive with the same
+   name, size and SHA-256.
 6. GitHub artifact attestations are recorded where they exist and verified with
-   `gh attestation verify` (no Ferrum release publishes them for binaries yet).
+   `gh attestation verify` on the very bytes that were hashed, constrained to the release tag, the
+   locked commit and, if the product names one (`attestation_signer_workflow`), its release
+   workflow. No Ferrum release publishes attestations for binaries yet.
 7. CI downloads every artifact and hashes it independently (`scripts/verify-artifacts.py`), and
-   re-resolves locked releases to detect moved tags or replaced assets (`sync-releases.py --verify`).
+   re-resolves exactly the locked releases, read-only, to detect moved tags or replaced assets
+   (`sync-releases.py --verify`). A pull request may not lower any formula's version
+   (`scripts/check-no-regression.py`).
+
+When the tap's own checks change what a lock records (for example new evidence fields),
+`sync-releases.py --relock --product X` re-resolves the locked release, refuses if its tag, commit
+or any digest moved, and rewrites only the derived metadata. Locks are never edited by hand.
 8. Homebrew checks the same SHA-256 at install time.
 
 ## What runs where
