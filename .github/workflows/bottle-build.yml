@@ -1,0 +1,184 @@
+name: Build bottles
+
+# Builds Homebrew bottles with Homebrew's own tooling
+# (`brew install --build-bottle` + `brew bottle --json`), proves each bottle
+# pours and passes `brew test` on a clean runner, publishes the bottle files
+# as assets of a tap release named <formula>-<version>, and opens a pull
+# request that records their digests. Nothing is pushed to main directly.
+
+on:
+  workflow_dispatch:
+    inputs:
+      formula:
+        description: Formula to bottle
+        required: true
+        type: choice
+        options:
+          - ferrum-anvil-desktop
+          - ferrum-gitforgeops
+          - ferrum-edge
+          - ferrum-anvil-cli
+          - ferrum-migration
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bottles-${{ inputs.formula }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      runners: ${{ steps.v.outputs.runners }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: v
+        env:
+          FORMULA: ${{ inputs.formula }}
+        run: |
+          echo "version=$(python3 -I -c "import json; print(json.load(open('manifests/releases/$FORMULA.json'))['version'])")" >> "$GITHUB_OUTPUT"
+          # Build each bottle on the oldest runner image of its platform so it
+          # also pours on newer releases of that OS.
+          case "$FORMULA" in
+            ferrum-anvil-desktop) runners='["macos-14","macos-15-intel"]' ;;
+            ferrum-anvil-cli)     runners='["macos-14","macos-15-intel","ubuntu-24.04"]' ;;
+            *)                    runners='["macos-14","macos-15-intel","ubuntu-24.04","ubuntu-24.04-arm"]' ;;
+          esac
+          echo "runners=$runners" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build on ${{ matrix.runner }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(needs.plan.outputs.runners) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # 2026.11.30.1
+      - name: Build bottle
+        env:
+          FORMULA: ${{ inputs.formula }}
+          ROOT_URL: https://github.com/${{ github.repository }}/releases/download/${{ inputs.formula }}-${{ needs.plan.outputs.version }}
+        run: |
+          brew trust --formula "ferrum-edge/tap/$FORMULA"
+          start=$(date +%s)
+          brew install --build-bottle "ferrum-edge/tap/$FORMULA"
+          echo "Build time: $(( $(date +%s) - start ))s on $(uname -m) $(uname -s)" >> "$GITHUB_STEP_SUMMARY"
+          brew test "ferrum-edge/tap/$FORMULA"
+          mkdir bottles && cd bottles
+          brew bottle --json --root-url="$ROOT_URL" "ferrum-edge/tap/$FORMULA"
+          ls -la
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bottle-${{ matrix.runner }}
+          path: bottles/*
+          retention-days: 7
+
+  pour:
+    name: Pour and test on ${{ matrix.runner }}
+    needs: [plan, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(needs.plan.outputs.runners) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # 2026.11.30.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bottle-${{ matrix.runner }}
+          path: bottles
+      - name: Pour the bottle on a runner that never built it, then test
+        env:
+          FORMULA: ${{ inputs.formula }}
+        run: |
+          brew trust --formula "ferrum-edge/tap/$FORMULA"
+          start=$(date +%s)
+          brew install bottles/*.bottle*.tar.gz
+          echo "Pour time: $(( $(date +%s) - start ))s; keg $(du -sh "$(brew --cellar "$FORMULA")" | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+          brew linkage --test "ferrum-edge/tap/$FORMULA"
+          brew test --verbose "ferrum-edge/tap/$FORMULA"
+          if [[ "$FORMULA" == "ferrum-anvil-desktop" ]]; then
+            app="$(brew --prefix "$FORMULA")/Ferrum Anvil.app"
+            {
+              echo '```'
+              codesign --verify --strict --verbose=2 "$app" 2>&1
+              codesign -dv "$app" 2>&1 | grep -E "Signature|TeamIdentifier"
+              echo "quarantine attribute: $(xattr -p com.apple.quarantine "$app" 2>/dev/null || echo none)"
+              spctl --assess --type execute -vv "$app" 2>&1 || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          brew uninstall "ferrum-edge/tap/$FORMULA"
+
+  publish:
+    name: Publish bottles and open a pull request
+    needs: [plan, pour]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Holds write credentials, so it only moves files: it never installs or
+    # executes the bottles it uploads.
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bottle-*
+          path: bottles
+          merge-multiple: true
+      - name: Upload bottles to the tap release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.formula }}-${{ needs.plan.outputs.version }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "$TAG bottles" --notes "Homebrew bottles for $TAG, built by .github/workflows/bottle-build.yml run ${{ github.run_id }}." --target "${{ github.sha }}"
+          # Release assets cannot contain '/' and GitHub rewrites some
+          # characters; brew bottle already names files for its download URL.
+          for f in bottles/*.tar.gz; do
+            gh release upload "$TAG" "$f" || { echo "::error::$f already published; bump rebuild instead"; exit 1; }
+          done
+      - name: Record bottles and open a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORMULA: ${{ inputs.formula }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          ROOT_URL: https://github.com/${{ github.repository }}/releases/download/${{ inputs.formula }}-${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/record-bottles.py "$FORMULA" --root-url "$ROOT_URL" bottles/*.json
+          python3 -I scripts/generate-formulae.py --product "$FORMULA"
+          branch="bottles/$FORMULA-$VERSION-${{ github.run_id }}"
+          git config user.name "ferrum-edge-tap-bottles[bot]"
+          git config user.email "ferrum-edge-tap-bottles@users.noreply.github.com"
+          git switch -c "$branch"
+          git add "manifests/releases/$FORMULA.json" "Formula/$FORMULA.rb"
+          git commit -m "$FORMULA $VERSION: add bottles"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" --title "$FORMULA $VERSION: add bottles" \
+            --body "Bottles built and pour-tested by run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}, hosted on release $FORMULA-$VERSION."
+          gh workflow run ci.yml --ref "$branch" -f formulae="$FORMULA"

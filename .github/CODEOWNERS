@@ -1,0 +1,10 @@
+# CODEOWNERS — Ferrum Edge Homebrew tap
+#
+# Every file is owner-reviewed: formulae install software on users' machines,
+# and the workflows hold release-publishing permissions. GitHub evaluates this
+# file from the base branch, so a pull request cannot relax its own review.
+*                       @jeremyjpj0916
+/.github/               @jeremyjpj0916
+/Formula/               @jeremyjpj0916
+/manifests/             @jeremyjpj0916
+/scripts/               @jeremyjpj0916

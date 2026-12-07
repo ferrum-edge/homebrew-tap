@@ -16,28 +16,11 @@ trap restore EXIT
 
 brew trust --formula "$qualified" >/dev/null 2>&1 || true
 
-upgraded="n/a"
-if [[ -n "$base" ]] && git -C "$repo" cat-file -e "$base:Formula/$formula.rb" 2>/dev/null \
-   && ! git -C "$repo" diff --quiet "$base" HEAD -- "Formula/$formula.rb"; then
-  echo "::group::install $formula from $base"
-  git -C "$repo" checkout -q "$base" -- "Formula/$formula.rb"
-  brew install "$qualified"
-  old="$(brew list --versions "$formula")"
-  restore
-  echo "::endgroup::"
-  echo "::group::upgrade $formula"
-  brew outdated "$qualified" || true
-  brew upgrade "$qualified" || brew reinstall "$qualified"
-  upgraded="$old -> $(brew list --versions "$formula")"
-  echo "::endgroup::"
-else
-  echo "::group::fresh install $formula"
-  start=$(date +%s)
-  brew install "$qualified"
-  elapsed=$(( $(date +%s) - start ))
-  echo "::endgroup::"
-fi
-
+echo "::group::fresh install $formula"
+start=$(date +%s)
+brew install "$qualified"
+elapsed=$(( $(date +%s) - start ))
+echo "::endgroup::"
 echo "::group::linkage and test"
 brew linkage --test "$qualified"
 brew test --verbose "$qualified"
@@ -71,5 +54,21 @@ echo "::group::uninstall $formula"
 brew uninstall "$qualified"
 if brew list --versions "$formula" >/dev/null; then echo "still installed" >&2; exit 1; fi
 echo "::endgroup::"
+
+upgraded="n/a"
+if [[ -n "$base" ]] && git -C "$repo" cat-file -e "$base:Formula/$formula.rb" 2>/dev/null \
+   && ! git -C "$repo" diff --quiet "$base" HEAD -- "Formula/$formula.rb"; then
+  echo "::group::upgrade $formula from $base"
+  git -C "$repo" checkout -q "$base" -- "Formula/$formula.rb"
+  brew install "$qualified"
+  old="$(brew list --versions "$formula")"
+  restore
+  brew outdated "$qualified" || true
+  brew upgrade "$qualified" || brew reinstall "$qualified"
+  upgraded="$old -> $(brew list --versions "$formula")"
+  brew test "$qualified"
+  brew uninstall "$qualified"
+  echo "::endgroup::"
+fi
 
 echo "| $formula | $(uname -s) $(uname -m) | $version | $bottled | ${elapsed:-n/a}s | $size | $upgraded | $deps |" >> "$summary"

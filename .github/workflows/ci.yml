@@ -1,0 +1,145 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # The sync and bottle workflows dispatch this run on their branches when
+  # they open a pull request with the default token (whose pushes do not
+  # trigger workflows), so required checks still run on every change.
+  workflow_dispatch:
+    inputs:
+      formulae:
+        description: Space-separated formulae to install (default: changed formulae, or all on main)
+        required: false
+        default: ""
+  schedule:
+    # Weekly full run: catches upstream asset tampering and runner image drift.
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: Static checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      formulae: ${{ steps.changed.outputs.formulae }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Unit tests (sync, generation, checksum rejection, bottles)
+        run: python3 -I -m unittest discover -s tests -v
+
+      - name: Formulae are generated from the committed locks
+        run: python3 -I scripts/generate-formulae.py --check
+
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # 2026.11.30.1
+
+      - name: Trust this tap
+        run: brew trust ferrum-edge/tap
+
+      - name: Ruby syntax, brew style, brew audit, brew readall
+        run: scripts/validate-formulae.sh --online
+
+      - name: Select formulae to install
+        id: changed
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          REQUESTED: ${{ inputs.formulae }}
+        run: |
+          all="$(cd Formula && ls *.rb | sed 's/\.rb$//' | tr '\n' ' ')"
+          if [[ -n "$REQUESTED" ]]; then
+            selected="$REQUESTED"
+          elif [[ "$EVENT" == "pull_request" ]]; then
+            changed="$(git diff --name-only "$BASE"...HEAD)"
+            if grep -qE '^(scripts/|tests/|\.github/workflows/ci\.yml)' <<<"$changed"; then
+              selected="$all"
+            else
+              selected="$(grep -oE '^(Formula/[^/]+\.rb|manifests/releases/[^/]+\.json)$' <<<"$changed" | sed -E 's#^(Formula|manifests/releases)/##; s/\.(rb|json)$//' | sort -u | tr '\n' ' ')"
+            fi
+          else
+            selected="$all"
+          fi
+          echo "formulae=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1].split()))' "$selected")" >> "$GITHUB_OUTPUT"
+          echo "Selected: ${selected:-none}"
+
+  verify-artifacts:
+    name: Verify upstream artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Releases have not moved since they were locked
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/sync-releases.py --verify
+
+      - name: Download and hash every locked artifact; verify attestations
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/verify-artifacts.py
+
+  install:
+    name: ${{ matrix.formula }} on ${{ matrix.runner }}
+    needs: static
+    if: needs.static.outputs.formulae != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm]
+        formula: ${{ fromJSON(needs.static.outputs.formulae) }}
+        exclude:
+          # Desktop distribution is macOS only.
+          - formula: ferrum-anvil-desktop
+            runner: ubuntu-24.04
+          - formula: ferrum-anvil-desktop
+            runner: ubuntu-24.04-arm
+          # Upstream publishes no Linux ARM64 Anvil CLI build.
+          - formula: ferrum-anvil-cli
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    # No credentials beyond read access: this job executes downloaded binaries.
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # 2026.11.30.1
+
+      - name: Install, test, upgrade and uninstall
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'HEAD~1' }}
+          FORMULA: ${{ matrix.formula }}
+        run: |
+          {
+            echo "| Formula | Platform | Version | Source | Install time | Keg size | Upgrade | Dependencies |"
+            echo "|---|---|---|---|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          tests/lifecycle.sh "$FORMULA" "$BASE"
