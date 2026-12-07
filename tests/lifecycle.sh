@@ -165,8 +165,10 @@ if [[ -n "$base" ]] && git -C "$repo" cat-file -e "$base:Formula/$formula.rb" 2>
    && ! git -C "$repo" diff --quiet "$base" HEAD -- "Formula/$formula.rb"; then
   echo "::group::upgrade $formula from $base"
   git -C "$repo" checkout -q "$base" -- "Formula/$formula.rb"
-  old="$(pkg_version)"
+  # The fully qualified install re-trusts the formula: `brew uninstall` above
+  # revoked its per-formula trust, as Homebrew does unless the tap is trusted.
   brew install --include-test "$qualified"
+  old="$(pkg_version)"
   if has_data; then seed_data upgrade; fi
   git -C "$repo" checkout -q HEAD -- "Formula/$formula.rb"
   new="$(pkg_version)"

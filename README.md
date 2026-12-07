@@ -72,6 +72,9 @@ brew trust --formula ferrum-edge/tap/ferrum-edge   # one formula
 brew trust ferrum-edge/tap                         # every current and future formula in this tap
 ```
 
+`brew uninstall ferrum-edge/tap/<formula>` also removes that formula's trust unless you trusted the
+whole tap; installing it again by its fully qualified name trusts it again.
+
 You never need to disable trust enforcement. See [Homebrew's Tap Trust page](https://docs.brew.sh/Tap-Trust).
 
 ## Ferrum Edge gateway
