@@ -15,7 +15,7 @@ class FerrumAnvilDesktop < Formula
 
   depends_on "node" => :build
   depends_on "rust" => :build
-  depends_on macos: :big_sur
+  depends_on :macos
 
   def install
     # Tells builds that support it that Homebrew owns upgrades for this copy,
