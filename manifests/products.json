@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "comment": "Source of truth for which Ferrum Edge releases the tap ingests and how each formula is generated. scripts/sync-releases.py resolves these entries into manifests/releases/<formula>.json; scripts/generate-formulae.py renders Formula/<formula>.rb from that lock and scripts/templates/<formula>.rb.tmpl. See docs/adding-a-product.md.",
+  "products": {
+    "ferrum-edge": {
+      "kind": "github-binary",
+      "repository": "ferrum-edge/ferrum-edge",
+      "tag_pattern": "^v(?P<version>\\d+\\.\\d+\\.\\d+)$",
+      "platforms": {
+        "macos_arm64": {
+          "asset": "ferrum-edge-macos-aarch64",
+          "checksum": { "type": "sidecar", "asset": "ferrum-edge-macos-aarch64.sha256" }
+        },
+        "macos_x86_64": {
+          "asset": "ferrum-edge-macos-x86_64",
+          "checksum": { "type": "sidecar", "asset": "ferrum-edge-macos-x86_64.sha256" }
+        },
+        "linux_arm64": {
+          "asset": "ferrum-edge-linux-aarch64",
+          "checksum": { "type": "sidecar", "asset": "ferrum-edge-linux-aarch64.sha256" }
+        },
+        "linux_x86_64": {
+          "asset": "ferrum-edge-linux-x86_64",
+          "checksum": { "type": "sidecar", "asset": "ferrum-edge-linux-x86_64.sha256" }
+        }
+      },
+      "files": {
+        "license": "LICENSE",
+        "license_commercial": "LICENSE-COMMERCIAL.md"
+      },
+      "attestations": "optional"
+    },
+    "ferrum-anvil-cli": {
+      "kind": "github-binary",
+      "repository": "ferrum-edge/ferrum-anvil",
+      "tag_pattern": "^anvil-v(?P<version>\\d+\\.\\d+\\.\\d+)$",
+      "platforms": {
+        "macos_arm64": {
+          "asset": "anvil-cli-{version}-aarch64-apple-darwin.tar.gz",
+          "checksum": { "type": "manifest", "asset": "SHA256SUMS" },
+          "evidence_target": "aarch64-apple-darwin"
+        },
+        "macos_x86_64": {
+          "asset": "anvil-cli-{version}-x86_64-apple-darwin.tar.gz",
+          "checksum": { "type": "manifest", "asset": "SHA256SUMS" },
+          "evidence_target": "x86_64-apple-darwin"
+        },
+        "linux_x86_64": {
+          "asset": "anvil-cli-{version}-x86_64-unknown-linux-gnu.tar.gz",
+          "checksum": { "type": "manifest", "asset": "SHA256SUMS" },
+          "evidence_target": "x86_64-unknown-linux-gnu"
+        }
+      },
+      "release_evidence": { "asset": "release-evidence.json", "format": "anvil-release-evidence" },
+      "attestations": "optional"
+    },
+    "ferrum-anvil-desktop": {
+      "kind": "github-source",
+      "repository": "ferrum-edge/ferrum-anvil",
+      "tag_pattern": "^anvil-v(?P<version>\\d+\\.\\d+\\.\\d+)$",
+      "release_evidence": { "asset": "release-evidence.json", "format": "anvil-release-evidence" },
+      "bottles": true
+    },
+    "ferrum-migration": {
+      "kind": "pypi-sdist",
+      "repository": "ferrum-edge/ferrum-migration",
+      "tag_pattern": "^v(?P<version>\\d+\\.\\d+\\.\\d+)$",
+      "pypi_project": "ferrum-migration",
+      "release_checksum": { "type": "manifest", "asset": "SHA256SUMS" },
+      "python_resources": [
+        { "name": "pyyaml", "pypi_project": "PyYAML", "version": "6.0.4" }
+      ]
+    },
+    "ferrum-gitforgeops": {
+      "kind": "github-source",
+      "repository": "ferrum-edge/ferrum-edge-git-forge-ops",
+      "tag_pattern": "^v(?P<version>\\d+\\.\\d+\\.\\d+)$",
+      "bottles": true
+    }
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "artifacts": {
+    "linux_arm64": {
+      "asset": "ferrum-edge-linux-aarch64",
+      "attested": false,
+      "checksum_source": "ferrum-edge-linux-aarch64.sha256",
+      "sha256": "0c3f5716c4c965452338c606f0bca69f4ade2e2294f772e49f354b2b7101cea4",
+      "size": 101918136,
+      "url": "https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.1.0/ferrum-edge-linux-aarch64"
+    },
+    "linux_x86_64": {
+      "asset": "ferrum-edge-linux-x86_64",
+      "attested": false,
+      "checksum_source": "ferrum-edge-linux-x86_64.sha256",
+      "sha256": "2a152bd2e1efc40a50246a32239237a5659a69d963c1a58aec39b0466d02de27",
+      "size": 121522520,
+      "url": "https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.1.0/ferrum-edge-linux-x86_64"
+    },
+    "macos_arm64": {
+      "asset": "ferrum-edge-macos-aarch64",
+      "attested": false,
+      "checksum_source": "ferrum-edge-macos-aarch64.sha256",
+      "sha256": "4654033ab8bfef125cfee3819285e8876435323466b27a9855b1e613c0c3e530",
+      "size": 91528688,
+      "url": "https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.1.0/ferrum-edge-macos-aarch64"
+    },
+    "macos_x86_64": {
+      "asset": "ferrum-edge-macos-x86_64",
+      "attested": false,
+      "checksum_source": "ferrum-edge-macos-x86_64.sha256",
+      "sha256": "1fc7b926e6d5b6a8abd156297855bffbe600f62fe91b7a0e2d1bcbc7662d1265",
+      "size": 108373408,
+      "url": "https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.1.0/ferrum-edge-macos-x86_64"
+    }
+  },
+  "commit": "2835498fa6b0f270ea3e1110553fed55e2fc3c0c",
+  "files": {
+    "license": {
+      "path": "LICENSE",
+      "sha256": "268bccccebdf75e42c15abf432c5599eab2d16d17a907d1b5c866988635ffcb1",
+      "size": 4564,
+      "url": "https://raw.githubusercontent.com/ferrum-edge/ferrum-edge/2835498fa6b0f270ea3e1110553fed55e2fc3c0c/LICENSE"
+    },
+    "license_commercial": {
+      "path": "LICENSE-COMMERCIAL.md",
+      "sha256": "dd81f6b1fb28b5eafbe097e40bcde05052e8b95e87d98b83a94cf563fb6a78f6",
+      "size": 1085,
+      "url": "https://raw.githubusercontent.com/ferrum-edge/ferrum-edge/2835498fa6b0f270ea3e1110553fed55e2fc3c0c/LICENSE-COMMERCIAL.md"
+    }
+  },
+  "formula": "ferrum-edge",
+  "kind": "github-binary",
+  "release": {
+    "id": 471999475,
+    "published_at": "2026-12-07T08:32:13Z",
+    "url": "https://github.com/ferrum-edge/ferrum-edge/releases/tag/v1.1.0"
+  },
+  "repository": "ferrum-edge/ferrum-edge",
+  "tag": "v1.1.0",
+  "version": "1.1.0"
+}

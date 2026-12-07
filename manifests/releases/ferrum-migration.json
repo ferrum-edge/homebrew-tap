@@ -1,0 +1,30 @@
+{
+  "commit": "77d5f430e4c46913db709c200ed7e820552c95e2",
+  "formula": "ferrum-migration",
+  "kind": "pypi-sdist",
+  "release": {
+    "id": 470869216,
+    "published_at": "2026-12-06T03:31:37Z",
+    "url": "https://github.com/ferrum-edge/ferrum-migration/releases/tag/v1.0.1"
+  },
+  "repository": "ferrum-edge/ferrum-migration",
+  "resources": [
+    {
+      "filename": "pyyaml-6.0.4.tar.gz",
+      "name": "pyyaml",
+      "sha256": "e24bf71af8a432d7808fabff134d38dfe16d3cbb41f2873bb4b1e42422de0a1a",
+      "size": 136336,
+      "url": "https://files.pythonhosted.org/packages/76/b8/c0b780928e2fb1c87e9e375818c6f121da2398b071012d1747be300b83f4/pyyaml-6.0.4.tar.gz",
+      "version": "6.0.4"
+    }
+  ],
+  "source": {
+    "filename": "ferrum_migration-1.0.1.tar.gz",
+    "github_release_match": true,
+    "sha256": "040350985c06889f2c624164e479039de7802b3ae8faf26c6a7b93473a798b7a",
+    "size": 432610,
+    "url": "https://files.pythonhosted.org/packages/e5/69/545aa4716b0fd3fd2e4a68024d0588f3c5ae86902a8c48c7d44b2388a841/ferrum_migration-1.0.1.tar.gz"
+  },
+  "tag": "v1.0.1",
+  "version": "1.0.1"
+}

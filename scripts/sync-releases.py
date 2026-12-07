@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""Resolve the latest stable upstream release of each product into a lock file.
+
+For every product in manifests/products.json this script:
+
+1. Lists the repository's GitHub releases and keeps only published,
+   non-prerelease releases whose tag matches the product's tag pattern.
+2. Picks the highest X.Y.Z version (not GitHub's "latest" flag, which a
+   later release of a different product in the same repository can move).
+3. Resolves the tag to its commit.
+4. Validates every expected artifact: it must exist, GitHub's server-side
+   asset digest must be present, and it must equal the digest the release
+   itself publishes (a `.sha256` sidecar or a SHA256SUMS manifest).
+5. Checks release evidence (Anvil's release-evidence.json) and records
+   whether GitHub artifact attestations exist for each binary.
+6. Refuses version regressions and refuses a release whose tag or asset
+   digests changed after the tap recorded them.
+7. Writes manifests/releases/<formula>.json deterministically.
+
+It never executes anything it downloads.
+
+Exit codes: 0 success (with or without changes), 1 validation failure,
+2 usage error, 3 `--check` found an available update.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from tap_common import (  # noqa: E402
+    PLATFORMS,
+    Fetcher,
+    SyncError,
+    dump_json,
+    load_lock,
+    load_products,
+    parse_version,
+    require_sha256,
+    write_lock,
+)
+
+API = "https://api.github.com"
+
+
+# --------------------------------------------------------------------------
+# Release discovery
+# --------------------------------------------------------------------------
+
+
+def stable_releases(fetcher: Fetcher, repository: str, tag_pattern: str) -> list[tuple[tuple[int, int, int], dict]]:
+    pattern = re.compile(tag_pattern)
+    found = []
+    for page in range(1, 6):
+        batch = fetcher.json(f"{API}/repos/{repository}/releases?per_page=100&page={page}")
+        if not isinstance(batch, list):
+            raise SyncError(f"{repository}: unexpected releases response")
+        for release in batch:
+            if release.get("draft") or release.get("prerelease"):
+                continue
+            match = pattern.match(release.get("tag_name", ""))
+            if not match:
+                continue
+            found.append((parse_version(match.group("version")), release))
+        if len(batch) < 100:
+            break
+    found.sort(key=lambda item: item[0], reverse=True)
+    return found
+
+
+def tag_commit(fetcher: Fetcher, repository: str, tag: str) -> str:
+    ref = fetcher.json(f"{API}/repos/{repository}/git/ref/tags/{tag}")
+    obj = ref["object"]
+    # Annotated tags point at a tag object; follow to the commit.
+    for _ in range(5):
+        if obj["type"] == "commit":
+            return require_sha256_or_sha1(obj["sha"], f"{repository}@{tag}")
+        if obj["type"] != "tag":
+            raise SyncError(f"{repository}@{tag}: tag points at a {obj['type']}")
+        obj = fetcher.json(f"{API}/repos/{repository}/git/tags/{obj['sha']}")["object"]
+    raise SyncError(f"{repository}@{tag}: tag chain too deep")
+
+
+def require_sha256_or_sha1(value: str, what: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value):
+        raise SyncError(f"{what}: invalid commit id {value!r}")
+    return value
+
+
+# --------------------------------------------------------------------------
+# Checksum sources
+# --------------------------------------------------------------------------
+
+
+def parse_sidecar(text: str, asset: str) -> str:
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(lines) != 1:
+        raise SyncError(f"{asset}.sha256: expected exactly one line, found {len(lines)}")
+    parts = lines[0].split()
+    if len(parts) != 2:
+        raise SyncError(f"{asset}.sha256: malformed line")
+    digest, name = parts
+    if name.lstrip("*").rsplit("/", 1)[-1] != asset:
+        raise SyncError(f"{asset}.sha256: names {name!r}, not {asset!r}")
+    return require_sha256(digest, f"{asset}.sha256")
+
+
+def parse_manifest(text: str, asset: str, manifest_name: str) -> str:
+    matches = set()
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        digest, name = parts
+        if name.lstrip("*").rsplit("/", 1)[-1] == asset:
+            matches.add(require_sha256(digest, f"{manifest_name}:{asset}"))
+    if not matches:
+        raise SyncError(f"{manifest_name} has no entry for {asset}")
+    if len(matches) > 1:
+        raise SyncError(f"{manifest_name} lists conflicting digests for {asset}")
+    return matches.pop()
+
+
+def api_digest(asset: dict) -> str:
+    digest = asset.get("digest")
+    if not digest or not digest.startswith("sha256:"):
+        raise SyncError(f"{asset.get('name')}: GitHub reports no SHA-256 digest for this asset")
+    return require_sha256(digest.split(":", 1)[1], f"{asset['name']} (GitHub digest)")
+
+
+def find_asset(release: dict, name: str) -> dict:
+    hits = [a for a in release.get("assets", []) if a.get("name") == name]
+    if len(hits) != 1:
+        raise SyncError(f"{release['tag_name']}: expected exactly one asset named {name!r}, found {len(hits)}")
+    asset = hits[0]
+    if asset.get("state", "uploaded") != "uploaded":
+        raise SyncError(f"{name}: asset upload is not complete")
+    return asset
+
+
+def published_digest(fetcher: Fetcher, release: dict, asset_name: str, checksum: dict, cache: dict) -> str:
+    source = find_asset(release, checksum["asset"])
+    url = source["browser_download_url"]
+    if url not in cache:
+        cache[url] = fetcher.text(url)
+    if checksum["type"] == "sidecar":
+        return parse_sidecar(cache[url], asset_name)
+    if checksum["type"] == "manifest":
+        return parse_manifest(cache[url], asset_name, checksum["asset"])
+    raise SyncError(f"unknown checksum type {checksum['type']!r}")
+
+
+def attestation_present(fetcher: Fetcher, repository: str, digest: str) -> bool:
+    data = fetcher.json_or_none(f"{API}/repos/{repository}/attestations/sha256:{digest}?per_page=1")
+    return bool(data and data.get("attestations"))
+
+
+# --------------------------------------------------------------------------
+# Release evidence
+# --------------------------------------------------------------------------
+
+
+def check_anvil_evidence(evidence: dict, *, repository: str, tag: str, version: str, commit: str, targets: list[str]) -> dict:
+    if evidence.get("format") != "anvil-release-evidence":
+        raise SyncError("release-evidence.json: unexpected format")
+    release = evidence.get("release", {})
+    source = evidence.get("source", {})
+    if release.get("tag") != tag or release.get("version") != version:
+        raise SyncError(f"release-evidence.json describes {release.get('tag')}, not {tag}")
+    if source.get("repository") != repository:
+        raise SyncError("release-evidence.json names a different repository")
+    if source.get("commit") != commit:
+        raise SyncError(f"release-evidence.json was built from {source.get('commit')}, but {tag} is {commit}")
+    by_target = {t.get("target"): t for t in evidence.get("targets", [])}
+    checked = {}
+    for target in targets:
+        entry = by_target.get(target)
+        if not entry:
+            raise SyncError(f"release-evidence.json has no target {target}")
+        result = entry.get("release_check", {}).get("result")
+        if result != "pass":
+            raise SyncError(f"release-evidence.json: {target} release check is {result!r}")
+        checked[target] = {"release_check": result, "platform_signed": bool(entry.get("signed"))}
+    return {
+        "asset": "release-evidence.json",
+        "build_run": evidence.get("build", {}).get("run_url"),
+        "targets": checked,
+    }
+
+
+# --------------------------------------------------------------------------
+# Product kinds
+# --------------------------------------------------------------------------
+
+
+def resolve_github_binary(fetcher: Fetcher, product: dict, release: dict, version: str, commit: str) -> dict:
+    repository = product["repository"]
+    cache: dict[str, str] = {}
+    artifacts = {}
+    for platform, spec in product["platforms"].items():
+        if platform not in PLATFORMS:
+            raise SyncError(f"unknown platform {platform}")
+        name = spec["asset"].format(version=version)
+        asset = find_asset(release, name)
+        server = api_digest(asset)
+        published = published_digest(fetcher, release, name, spec["checksum"], cache)
+        if server != published:
+            raise SyncError(f"{name}: GitHub digest {server} does not match published checksum {published}")
+        attested = attestation_present(fetcher, repository, server)
+        if product.get("attestations") == "required" and not attested:
+            raise SyncError(f"{name}: no GitHub artifact attestation, and this product requires one")
+        artifacts[platform] = {
+            "asset": name,
+            "url": asset["browser_download_url"],
+            "sha256": server,
+            "size": asset["size"],
+            "checksum_source": spec["checksum"]["asset"],
+            "attested": attested,
+        }
+    result: dict[str, Any] = {"artifacts": artifacts}
+    files = {}
+    for key, path in sorted(product.get("files", {}).items()):
+        url = f"https://raw.githubusercontent.com/{repository}/{commit}/{path}"
+        digest, size = fetcher.sha256(url)
+        files[key] = {"path": path, "url": url, "sha256": digest, "size": size}
+    if files:
+        result["files"] = files
+    if "release_evidence" in product:
+        targets = [spec["evidence_target"] for spec in product["platforms"].values() if "evidence_target" in spec]
+        result["evidence"] = load_evidence(fetcher, product, release, version, commit, targets)
+    return result
+
+
+def load_evidence(fetcher: Fetcher, product: dict, release: dict, version: str, commit: str, targets: list[str]) -> dict:
+    asset = find_asset(release, product["release_evidence"]["asset"])
+    evidence = json.loads(fetcher.text(asset["browser_download_url"]))
+    return check_anvil_evidence(
+        evidence,
+        repository=product["repository"],
+        tag=release["tag_name"],
+        version=version,
+        commit=commit,
+        targets=targets,
+    )
+
+
+def resolve_github_source(fetcher: Fetcher, product: dict, release: dict, version: str, commit: str) -> dict:
+    tag = release["tag_name"]
+    url = f"https://github.com/{product['repository']}/archive/refs/tags/{tag}.tar.gz"
+    digest, size = fetcher.sha256(url)
+    result: dict[str, Any] = {"source": {"url": url, "sha256": digest, "size": size}}
+    if "release_evidence" in product:
+        result["evidence"] = load_evidence(fetcher, product, release, version, commit, [])
+    return result
+
+
+def pypi_sdist(fetcher: Fetcher, project: str, version: str) -> dict:
+    data = fetcher.json(f"https://pypi.org/pypi/{project}/{version}/json")
+    sdists = [u for u in data.get("urls", []) if u.get("packagetype") == "sdist"]
+    if len(sdists) != 1:
+        raise SyncError(f"PyPI {project} {version}: expected one sdist, found {len(sdists)}")
+    sdist = sdists[0]
+    if sdist.get("yanked"):
+        raise SyncError(f"PyPI {project} {version}: sdist is yanked")
+    return {
+        "filename": sdist["filename"],
+        "url": sdist["url"],
+        "sha256": require_sha256(sdist["digests"]["sha256"], f"PyPI {project} {version}"),
+        "size": sdist["size"],
+    }
+
+
+def resolve_pypi_sdist(fetcher: Fetcher, product: dict, release: dict, version: str, commit: str) -> dict:
+    sdist = pypi_sdist(fetcher, product["pypi_project"], version)
+    checksum = product.get("release_checksum")
+    if checksum:
+        # The same sdist must be on the GitHub release with the same digest:
+        # PyPI and GitHub are independent publication channels.
+        asset = find_asset(release, sdist["filename"])
+        if api_digest(asset) != sdist["sha256"]:
+            raise SyncError(f"{sdist['filename']}: PyPI and GitHub release digests differ")
+        published = published_digest(fetcher, release, sdist["filename"], checksum, {})
+        if published != sdist["sha256"]:
+            raise SyncError(f"{sdist['filename']}: {checksum['asset']} does not match PyPI")
+        sdist["github_release_match"] = True
+    resources = []
+    for res in product.get("python_resources", []):
+        entry = pypi_sdist(fetcher, res["pypi_project"], res["version"])
+        resources.append({"name": res["name"], "version": res["version"], **entry})
+    return {"source": sdist, "resources": resources}
+
+
+RESOLVERS = {
+    "github-binary": resolve_github_binary,
+    "github-source": resolve_github_source,
+    "pypi-sdist": resolve_pypi_sdist,
+}
+
+
+# --------------------------------------------------------------------------
+# Driver
+# --------------------------------------------------------------------------
+
+
+def resolve(fetcher: Fetcher, formula: str, product: dict, release: dict, version: str) -> dict:
+    commit = tag_commit(fetcher, product["repository"], release["tag_name"])
+    lock = {
+        "formula": formula,
+        "kind": product["kind"],
+        "repository": product["repository"],
+        "version": version,
+        "tag": release["tag_name"],
+        "commit": commit,
+        "release": {"id": release["id"], "url": release["html_url"], "published_at": release.get("published_at")},
+    }
+    lock.update(RESOLVERS[product["kind"]](fetcher, product, release, version, commit))
+    return lock
+
+
+IMMUTABLE_FIELDS = ("tag", "commit", "artifacts", "source", "files", "resources")
+
+
+def sync_product(fetcher: Fetcher, formula: str, product: dict, *, verify: bool, write: bool) -> dict:
+    current = load_lock(formula)
+    releases = stable_releases(fetcher, product["repository"], product["tag_pattern"])
+    if not releases:
+        raise SyncError(f"{formula}: no stable release matches {product['tag_pattern']}")
+    newest, release = releases[0]
+    newest_text = ".".join(map(str, newest))
+    status = {"formula": formula, "from": current["version"] if current else None, "to": newest_text}
+
+    if current:
+        locked = parse_version(current["version"])
+        if newest < locked:
+            raise SyncError(
+                f"{formula}: newest stable upstream release is {newest_text}, older than the tap's {current['version']}. "
+                "Refusing to regress; investigate a deleted or retagged release."
+            )
+        if newest == locked and not verify:
+            status["status"] = "unchanged"
+            return status
+
+    resolved = resolve(fetcher, formula, product, release, newest_text)
+    if current and current["version"] == newest_text:
+        # Same version: the recorded artifacts must not have changed.
+        for field in IMMUTABLE_FIELDS:
+            if current.get(field) != resolved.get(field):
+                raise SyncError(f"{formula} {newest_text}: upstream {field} changed after publication; refusing to update")
+        resolved["bottle"] = current.get("bottle")
+        status["status"] = "verified"
+    else:
+        status["status"] = "updated"
+    if resolved.get("bottle") is None:
+        resolved.pop("bottle", None)
+    if write and status["status"] == "updated":
+        write_lock(formula, resolved)
+    status["lock"] = resolved
+    return status
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--product", action="append", help="formula name to sync (repeatable; default: all)")
+    parser.add_argument("--verify", action="store_true", help="re-resolve unchanged versions and fail if anything moved")
+    parser.add_argument("--check", action="store_true", help="report available updates without writing; exit 3 if any")
+    parser.add_argument("--summary", type=Path, help="write a JSON summary of results here")
+    args = parser.parse_args(argv)
+
+    products = load_products()
+    selected = args.product or sorted(products)
+    unknown = [name for name in selected if name not in products]
+    if unknown:
+        parser.error(f"unknown product(s): {', '.join(unknown)}")
+
+    fetcher = Fetcher()
+    results, failed = [], False
+    for formula in selected:
+        try:
+            result = sync_product(fetcher, formula, products[formula], verify=args.verify, write=not args.check)
+        except SyncError as err:
+            failed = True
+            result = {"formula": formula, "status": "error", "error": str(err)}
+        result.pop("lock", None)
+        results.append(result)
+        print(f"{formula}: {result['status']}" + (f" {result.get('from')} -> {result.get('to')}" if result["status"] == "updated" else "") + (f" ({result['error']})" if "error" in result else ""))
+
+    if args.summary:
+        args.summary.write_text(dump_json(results))
+    if failed:
+        return 1
+    if args.check and any(r["status"] == "updated" for r in results):
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

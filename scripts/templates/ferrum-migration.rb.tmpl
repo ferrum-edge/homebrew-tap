@@ -1,0 +1,71 @@
+# {{generated_notice}}
+class FerrumMigration < Formula
+  include Language::Python::Virtualenv
+
+  desc "Fail-closed translation of Kong, NGINX, Traefik, Envoy and Istio config to Ferrum Edge"
+  homepage "https://ferrumedge.com/migration.html"
+  url "{{source.url}}"
+  sha256 "{{source.sha256}}"
+  license "PolyForm-Noncommercial-1.0.0"
+
+  livecheck do
+    url :stable
+  end
+
+  depends_on "libyaml"
+  # Upstream supports and tests Python 3.11 to 3.13.
+  depends_on "python@3.13"
+
+{{python_resources}}
+  def install
+    virtualenv_install_with_resources
+  end
+
+  def caveats
+    <<~EOS
+      Ferrum Migration is licensed under PolyForm Noncommercial 1.0.0. Commercial
+      use requires a separate license from Ferrum Edge LLC: see
+        #{opt_libexec}/lib/python3.13/site-packages/ferrum_migration-#{version}.dist-info/licenses/LICENSE-COMMERCIAL.md
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/ferrum-migrate --version")
+    assert_match "kong", shell_output("#{bin}/ferrum-migrate platforms")
+
+    # A sanitized Kong DB-less configuration with one service and one route.
+    (testpath/"kong.yaml").write <<~EOS
+      _format_version: "3.0"
+      services:
+        - name: example
+          url: http://127.0.0.1:8080
+          routes:
+            - name: example-route
+              paths:
+                - /example
+    EOS
+    system bin/"ferrum-migrate", "convert", "kong.yaml", "--from", "kong", "--out", "out"
+    resources = (testpath/"out/resources.yaml").read
+    assert_match "listen_path: /example", resources
+    assert_match "backend_host: 127.0.0.1", resources
+    assert_path_exists testpath/"out/ferrum.conf"
+    assert_path_exists testpath/"out/migration-report.json"
+
+    # Fail closed: a plugin the tool cannot reproduce must refuse the route
+    # (exit 4, review required) instead of silently dropping the control.
+    (testpath/"kong-unsafe.yaml").write <<~EOS
+      _format_version: "3.0"
+      services:
+        - name: guarded
+          url: http://127.0.0.1:8080
+          routes:
+            - name: guarded-route
+              paths:
+                - /guarded
+          plugins:
+            - name: homebrew-test-unknown-auth-plugin
+    EOS
+    shell_output("#{bin}/ferrum-migrate convert kong-unsafe.yaml --from kong --out out-unsafe 2>&1", 4)
+    refute_match "listen_path: /guarded", (testpath/"out-unsafe/resources.yaml").read if (testpath/"out-unsafe/resources.yaml").exist?
+  end
+end

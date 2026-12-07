@@ -1,0 +1,97 @@
+# {{generated_notice}}
+class FerrumAnvilDesktop < Formula
+  desc "Local-first API and network testing desktop app for Ferrum Edge"
+  homepage "https://ferrumedge.com/anvil.html"
+  url "{{source.url}}"
+  sha256 "{{source.sha256}}"
+  license "PolyForm-Noncommercial-1.0.0"
+
+  livecheck do
+    url "https://github.com/ferrum-edge/ferrum-anvil"
+    regex(/^anvil-v(\d+\.\d+\.\d+)$/i)
+    strategy :github_releases
+  end
+{{bottle_block}}
+  depends_on "node" => :build
+  depends_on "rust" => :build
+  depends_on macos: :big_sur
+  depends_on :macos
+
+  def install
+    # Tells builds that support it that Homebrew owns upgrades for this copy,
+    # so the in-app updater never replaces package-manager-owned files.
+    ENV["ANVIL_INSTALL_CHANNEL"] = "homebrew"
+    # Tauri reads this to skip signing with a Developer ID; nothing here has one.
+    ENV.delete("APPLE_SIGNING_IDENTITY")
+    ENV.delete("APPLE_CERTIFICATE")
+
+    cd "apps/desktop" do
+      # Exact versions and integrity hashes from the release's package-lock.json.
+      system "npm", "ci", "--no-audit", "--no-fund", "--ignore-scripts"
+      # Production frontend, then the release Tauri build of the .app bundle only.
+      # Cargo builds with the release's Cargo.lock (--locked is Tauri's default
+      # for `--ci`, and the workspace lockfile is committed upstream).
+      system "npx", "--no-install", "tauri", "build", "--bundles", "app", "--ci",
+             "--", "--locked"
+    end
+
+    app = Pathname("target/release/bundle/macos/Ferrum Anvil.app")
+    odie "Tauri did not produce #{app}" unless app.directory?
+
+    # Ad-hoc signature (no identity, no notarization): it seals the bundle so
+    # macOS can check that the files did not change after the build. It is not
+    # an Apple Developer ID signature and confers no publisher trust.
+    system "codesign", "--force", "--sign", "-", "--timestamp=none", app
+    system "codesign", "--verify", "--strict", "--verbose=2", app
+
+    prefix.install app
+    prefix.install "LICENSE", "LICENSE-COMMERCIAL.md"
+    doc.install "THIRD_PARTY_LICENSES.md"
+
+    (bin/"ferrum-anvil-desktop").write <<~SH
+      #!/bin/sh
+      # Opens the Homebrew-managed Ferrum Anvil Desktop app.
+      exec /usr/bin/open -a "#{opt_prefix}/Ferrum Anvil.app" --args "$@"
+    SH
+  end
+
+  def caveats
+    <<~EOS
+      Ferrum Anvil Desktop was built on this Mac from the tagged source release.
+      It carries a local ad-hoc signature, not an Apple Developer ID signature or
+      notarization. Launch it with:
+        ferrum-anvil-desktop
+
+      To show it in Finder's Applications folder, create a link once (it follows
+      upgrades because it points at the opt path):
+        ln -sfn "#{opt_prefix}/Ferrum Anvil.app" ~/Applications/
+
+      Homebrew manages updates for this copy: use `brew upgrade`. Profiles and
+      workspaces (shared with the CLI and the DMG build) are kept in
+      ~/Library/Application Support/com.ferrumedge.anvil and are not removed by
+      `brew uninstall`.
+
+      Ferrum Anvil is licensed under PolyForm Noncommercial 1.0.0. Commercial use
+      requires a separate license from Ferrum Edge LLC: see
+        #{opt_prefix}/LICENSE-COMMERCIAL.md
+    EOS
+  end
+
+  test do
+    app = prefix/"Ferrum Anvil.app"
+    plist = app/"Contents/Info.plist"
+    assert_equal version.to_s, shell_output("/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '#{plist}'").strip
+    assert_equal "com.ferrumedge.anvil", shell_output("/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' '#{plist}'").strip
+
+    executable = app/"Contents/MacOS"/shell_output("/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' '#{plist}'").strip
+    assert_predicate executable, :executable?
+    arch = Hardware::CPU.arm? ? "arm64" : "x86_64"
+    assert_match arch, shell_output("/usr/bin/lipo -archs '#{executable}'")
+
+    # The bundle seal must still hold after installation (and after bottle
+    # pouring and relocation).
+    system "/usr/bin/codesign", "--verify", "--strict", "--verbose=2", app
+    assert_match "Signature=adhoc", shell_output("/usr/bin/codesign -dv '#{app}' 2>&1")
+    assert_predicate app/"Contents/Resources/licenses/LICENSE", :exist?
+  end
+end

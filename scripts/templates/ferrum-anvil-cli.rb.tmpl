@@ -1,0 +1,90 @@
+# {{generated_notice}}
+class FerrumAnvilCli < Formula
+  desc "Headless, local-first API and network testing client for Ferrum Edge"
+  homepage "https://ferrumedge.com/anvil.html"
+  version "{{version}}"
+  license "PolyForm-Noncommercial-1.0.0"
+
+  livecheck do
+    url "https://github.com/ferrum-edge/ferrum-anvil"
+    regex(/^anvil-v(\d+\.\d+\.\d+)$/i)
+    strategy :github_releases
+  end
+
+  on_macos do
+    on_arm do
+      url "{{artifacts.macos_arm64.url}}"
+      sha256 "{{artifacts.macos_arm64.sha256}}"
+    end
+    on_intel do
+      url "{{artifacts.macos_x86_64.url}}"
+      sha256 "{{artifacts.macos_x86_64.sha256}}"
+    end
+  end
+
+  on_linux do
+    # Upstream publishes no Linux ARM64 CLI build.
+    depends_on arch: :x86_64
+    url "{{artifacts.linux_x86_64.url}}"
+    sha256 "{{artifacts.linux_x86_64.sha256}}"
+  end
+
+  conflicts_with "foundry", because: "both install an `anvil` executable"
+
+  def install
+    bin.install "anvil"
+    prefix.install "LICENSE", "LICENSE-COMMERCIAL.md"
+    doc.install "THIRD_PARTY_LICENSES.md"
+  end
+
+  def caveats
+    <<~EOS
+      Ferrum Anvil is licensed under PolyForm Noncommercial 1.0.0. Commercial use
+      requires a separate license from Ferrum Edge LLC: see
+        #{opt_prefix}/LICENSE-COMMERCIAL.md
+
+      Profiles and workspaces live in the platform application-data directory
+      (or --data-dir / ANVIL_DATA_DIR) and are shared with Ferrum Anvil Desktop.
+      Uninstalling this formula does not delete them.
+    EOS
+  end
+
+  test do
+    assert_match "anvil #{version}", shell_output("#{bin}/anvil --version")
+    assert_match "put your APIs to the test", shell_output("#{bin}/anvil --help")
+
+    data = testpath/"anvil-data"
+    passphrase = "homebrew test passphrase #{Process.pid}"
+    output = pipe_output("#{bin}/anvil --data-dir #{data} profile create brew --passphrase-stdin", "#{passphrase}\n", 0)
+    assert_match "created passphrase-protected profile brew", output
+
+    marker = "brew-anvil-marker-#{Process.pid}"
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.addr[1]
+    thread = Thread.new do
+      client = server.accept
+      while (line = client.gets) && line != "\r\n"; end
+      body = "{\"ok\":true}"
+      client.write "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" \
+                   "Content-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}"
+      client.close
+    end
+    url = "http://127.0.0.1:#{port}/#{marker}"
+    output = pipe_output("#{bin}/anvil --data-dir #{data} send --passphrase-stdin --url #{url}", "#{passphrase}\n", 0)
+    assert_match "HTTP 200 OK", output
+    thread.join
+    server.close
+
+    # The request is now in history; local storage is encrypted at rest, so
+    # the marker must not appear in plain text anywhere in the data directory.
+    history = pipe_output("#{bin}/anvil --data-dir #{data} history --passphrase-stdin", "#{passphrase}\n", 0)
+    assert_match marker, history
+    Dir.glob("#{data}/**/*").select { |f| File.file?(f) }.each do |file|
+      refute_includes File.binread(file), marker, "#{file} stores request data unencrypted"
+    end
+
+    # A wrong passphrase must not unlock the profile.
+    pipe_output("#{bin}/anvil --data-dir #{data} history --passphrase-stdin", "wrong passphrase\n", 3)
+    assert_match "profiles: 1", shell_output("#{bin}/anvil --data-dir #{data} doctor")
+  end
+end

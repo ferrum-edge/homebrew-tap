@@ -1,0 +1,23 @@
+{
+  "commit": "f0ecc08888ac1efd0eca2a928284bdb44a5c42d8",
+  "evidence": {
+    "asset": "release-evidence.json",
+    "build_run": "https://github.com/ferrum-edge/ferrum-anvil/actions/runs/47477308270",
+    "targets": {}
+  },
+  "formula": "ferrum-anvil-desktop",
+  "kind": "github-source",
+  "release": {
+    "id": 470182438,
+    "published_at": "2026-12-05T09:20:41Z",
+    "url": "https://github.com/ferrum-edge/ferrum-anvil/releases/tag/anvil-v1.0.0"
+  },
+  "repository": "ferrum-edge/ferrum-anvil",
+  "source": {
+    "sha256": "2fa144e5d7e5eac02de8ee4784e333d5aafdce2f89c95cba948666da0aa0ed72",
+    "size": 6773614,
+    "url": "https://github.com/ferrum-edge/ferrum-anvil/archive/refs/tags/anvil-v1.0.0.tar.gz"
+  },
+  "tag": "anvil-v1.0.0",
+  "version": "1.0.0"
+}
