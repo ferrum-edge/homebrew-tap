@@ -276,6 +276,11 @@ def resolve_github_source(fetcher: Fetcher, product: dict, release: dict, versio
     tag = release["tag_name"]
     url = f"https://github.com/{product['repository']}/archive/refs/tags/{tag}.tar.gz"
     digest, size = fetcher.sha256(url)
+    # The archive is addressed by tag: make sure the tag did not move while it
+    # was being hashed, so the digest belongs to the recorded commit. (`--verify`
+    # re-checks both later; Homebrew enforces the digest at install.)
+    if tag_commit(fetcher, product["repository"], tag) != commit:
+        raise SyncError(f"{product['repository']}@{tag}: tag moved while the source archive was being hashed")
     result: dict[str, Any] = {"source": {"url": url, "sha256": digest, "size": size}}
     if "release_evidence" in product:
         # Source builds still require that upstream's own release checks

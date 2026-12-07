@@ -53,7 +53,7 @@ The scheduled run makes this optional.
 
 | Job | Checks |
 |---|---|
-| Static checks | unit tests (selection, checksum rejection, regression, moved tags, URL pinning, rendering, bottles), generator determinism, `ruby -c`, `brew style`, `brew audit --strict --online`, `brew readall` |
+| Static checks | unit tests (selection, checksum rejection, regression, moved tags, URL pinning, evidence binding, rendering, bottles), generator determinism, no version lower than the base on pull requests, `ruby -c`, `brew style`, `brew audit --strict --online`, `brew readall` |
 | Verify upstream artifacts | `sync-releases.py --verify` re-resolves exactly the locked releases (read-only; newer upstream releases are ignored) and fails if a tag, digest, file or evidence moved; `verify-artifacts.py` downloads and hashes every locked artifact and published bottle, and verifies attestations where present |
 | Install matrix | macOS 15 ARM64, macOS 15 Intel (formulae that support it), Ubuntu 24.04 x86_64 and ARM64: fresh install with test dependencies, `brew linkage --test`, `brew test`; for Ferrum Edge and Anvil CLI, user data (an edited `ferrum.conf`; an encrypted Anvil profile with request history) seeded and reopened across uninstall and reinstall; a strict `brew upgrade` from the base revision when the formula changed (version and linked keg checked, data reopened); uninstall. Results and timings in the job summary. |
 | Install matrix result | One stable check that passes only if every install job the change selected passed (or none were selected). Require this one, not the individual matrix jobs. |

@@ -255,6 +255,25 @@ class SyncTests(TempLockDir):
             sync.sync_product(fetcher, "ferrum-edge", self.products["ferrum-edge"], verify=False, write=True, relock=True)
         self.assertEqual(before, tap_common.lock_path("ferrum-edge").read_text())
 
+    def test_source_archive_refused_if_tag_moves_while_hashing(self):
+        product = self.products["ferrum-gitforgeops"]
+        repo = product["repository"]
+        tag, archive = "v1.0.1", b"source archive"
+        url = f"https://github.com/{repo}/archive/refs/tags/{tag}.tar.gz"
+        ref = f"{API}/repos/{repo}/git/ref/tags/{tag}"
+
+        class MovingTag(FakeFetcher):
+            def sha256(self, u):
+                result = super().sha256(u)
+                self.routes[ref] = {"object": {"type": "commit", "sha": "b" * 40}}
+                return result
+
+        fetcher = MovingTag({url: archive, ref: {"object": {"type": "commit", "sha": COMMIT}}})
+        with self.assertRaisesRegex(tap_common.SyncError, "tag moved while the source archive"):
+            sync.resolve_github_source(fetcher, product, {"tag_name": tag}, "1.0.1", COMMIT)
+        steady = FakeFetcher({url: archive, ref: {"object": {"type": "commit", "sha": COMMIT}}})
+        self.assertEqual(sync.resolve_github_source(steady, product, {"tag_name": tag}, "1.0.1", COMMIT)["source"]["sha256"], sha(archive))
+
     def test_lock_output_is_deterministic(self):
         self.run_sync(edge_routes([edge_release("1.2.0")]))
         first = tap_common.lock_path("ferrum-edge").read_text()

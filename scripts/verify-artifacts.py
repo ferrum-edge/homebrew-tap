@@ -52,13 +52,17 @@ def download(fetcher: Fetcher, url: str, dest: Path) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
-def verify_attestation(path: Path, repository: str, tag: str) -> None:
+def verify_attestation(path: Path, repository: str, tag: str, commit: str, signer_workflow: str | None = None) -> None:
     """Verify the attestation of the exact bytes that were hashed, and require
-    that it was produced for this repository at this release tag."""
+    that it was produced for this repository, at this release tag and commit,
+    and (when the product names one) by its release workflow."""
     if not shutil.which("gh"):
         raise SyncError("gh CLI is required to verify attestations")
+    command = ["gh", "attestation", "verify", str(path), "--repo", repository, "--source-ref", f"refs/tags/{tag}", "--source-digest", commit]
+    if signer_workflow:
+        command += ["--signer-workflow", signer_workflow]
     result = subprocess.run(
-        ["gh", "attestation", "verify", str(path), "--repo", repository, "--source-ref", f"refs/tags/{tag}"],
+        command,
         capture_output=True,
         text=True,
         check=False,
@@ -92,7 +96,9 @@ def main(argv: list[str] | None = None) -> int:
                     if "size" in item and size != item["size"]:
                         raise SyncError(f"downloaded {size} bytes, lock says {item['size']}")
                     if item.get("attested"):
-                        verify_attestation(path, lock["repository"], lock["tag"])
+                        verify_attestation(
+                            path, lock["repository"], lock["tag"], lock["commit"], products[formula].get("attestation_signer_workflow")
+                        )
                 print(f"{formula} {label}: OK {digest}" + (" (attestation verified)" if item.get("attested") else ""))
             except SyncError as err:
                 failed = True
