@@ -14,6 +14,7 @@ class FerrumGitforgeops < Formula
   end
 
   depends_on "rust" => :build
+  depends_on "ferrum-edge/tap/ferrum-edge" => :test
 
   uses_from_macos "git"
 
@@ -35,14 +36,48 @@ class FerrumGitforgeops < Formula
       images and GitHub Actions workflows. This formula is for local validation,
       planning and diagnostics.
 
-      `gitforgeops validate`, `plan` and `review` call the Ferrum Edge validator
-      (`ferrum-edge` on PATH, or FERRUM_EDGE_BINARY_PATH) and accept only the
-      validator build your repository pins in .github/ferrum-edge-checksums.txt.
+      `gitforgeops validate`, `plan` and `review` run the Ferrum Edge validator
+      (`ferrum-edge` on PATH, or FERRUM_EDGE_BINARY_PATH). Use the release your
+      repository pins: its workflows and `gitforgeops doctor` check the validator
+      against .github/ferrum-edge-checksums.txt.
     EOS
   end
 
   test do
     assert_match "gitforgeops #{version}", shell_output("#{bin}/gitforgeops version")
     assert_match "\"version\"", shell_output("#{bin}/gitforgeops version --format json")
+
+    # Validate a minimal GitOps repository offline with the real Ferrum Edge
+    # validator: no gateway, no credentials, no network.
+    ENV["FERRUM_ENV"] = "local"
+    ENV["FERRUM_EDGE_BINARY_PATH"] = (formula_opt_bin("ferrum-edge/tap/ferrum-edge")/"ferrum-edge").to_s
+    system "git", "init", "--quiet"
+    (testpath/".gitforgeops/config.yaml").write <<~YAML
+      version: 1
+      environments:
+        local:
+          live_review: false
+          apply_strategy: incremental
+          ownership:
+            mode: shared
+    YAML
+    proxy = <<~YAML
+      kind: Proxy
+      spec:
+        id: "proxy-example"
+        name: "Example"
+        listen_path: "/example"
+        backend_scheme: http
+        backend_host: "127.0.0.1"
+        backend_port: 8080
+        strip_listen_path: true
+        auth_mode: single
+    YAML
+    (testpath/"resources/ferrum/proxies/example.yaml").write proxy
+    assert_match "Validation passed", shell_output("#{bin}/gitforgeops validate 2>&1")
+
+    # A configuration the gateway would reject must fail validation.
+    (testpath/"resources/ferrum/proxies/duplicate.yaml").write proxy.sub("proxy-example", "proxy-duplicate")
+    assert_match "duplicate listen_path", shell_output("#{bin}/gitforgeops validate 2>&1", 1)
   end
 end
