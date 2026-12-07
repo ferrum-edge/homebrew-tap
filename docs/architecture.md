@@ -1,0 +1,64 @@
+# Architecture
+
+```text
+upstream GitHub releases / PyPI
+        │  (stable tags only: no drafts, no prereleases)
+        ▼
+scripts/sync-releases.py ──► manifests/releases/<formula>.json   (the lock)
+        │                         ▲
+        │                         │ scripts/record-bottles.py (bottle digests)
+        ▼                         │
+scripts/generate-formulae.py ◄────┘
+        │  + scripts/templates/<formula>.rb.tmpl
+        ▼
+Formula/<formula>.rb  ──►  brew install ferrum-edge/tap/<formula>
+```
+
+## Files
+
+| Path | Role |
+|---|---|
+| `manifests/products.json` | Which repositories, tag patterns, assets and checksum sources each formula uses. Edited by hand. |
+| `manifests/releases/<formula>.json` | The lock: exact version, tag, tag commit, artifact URLs, SHA-256 digests, sizes, evidence and bottles. Written only by scripts. |
+| `scripts/templates/<formula>.rb.tmpl` | The formula's Ruby, with `{{placeholders}}` for locked values. Edited by hand. |
+| `Formula/<formula>.rb` | Rendered output. Never edited by hand; CI fails if it differs from a fresh rendering. |
+
+## Distribution mechanisms
+
+| Kind | Formulae | What the user downloads |
+|---|---|---|
+| `github-binary` | `ferrum-edge`, `ferrum-anvil-cli` | The upstream release's own platform binary or archive. Nothing compiles. |
+| `pypi-sdist` | `ferrum-migration` | The PyPI sdist plus pinned dependency sdists, installed into a formula-private virtualenv. |
+| `github-source` | `ferrum-gitforgeops`, `ferrum-anvil-desktop` | The tag's source archive, compiled on the machine (or a bottle built by this tap's CI). |
+
+Binary-backed formulae are not bottles: they download upstream's artifact directly. Bottles are
+separate, built by `.github/workflows/bottle-build.yml` with `brew install --build-bottle` and
+`brew bottle`, hosted on this repository's releases and referenced by a `bottle do` block that the
+generator renders from the lock. Existing upstream archives are never renamed into bottles.
+
+## Verification chain for one artifact
+
+1. The release is published, not a draft or prerelease, and its tag matches the product's pattern.
+2. The tag resolves to a commit, recorded in the lock.
+3. The download URL is exactly `https://github.com/<repo>/releases/download/<tag>/<asset>`.
+4. GitHub's server-side SHA-256 digest for the asset equals the digest in the release's own
+   checksum file (`<asset>.sha256` or `SHA256SUMS`). For PyPI, the PyPI digest equals the GitHub
+   release's `SHA256SUMS` entry for the same sdist.
+5. Anvil's `release-evidence.json` names the same tag and commit and a passing release check for
+   every target the formula ships.
+6. GitHub artifact attestations are recorded where they exist and verified with
+   `gh attestation verify` (no Ferrum release publishes them for binaries yet).
+7. CI downloads every artifact and hashes it independently (`scripts/verify-artifacts.py`), and
+   re-resolves locked releases to detect moved tags or replaced assets (`sync-releases.py --verify`).
+8. Homebrew checks the same SHA-256 at install time.
+
+## What runs where
+
+| Job | Credentials | Executes downloaded code |
+|---|---|---|
+| CI static, verify-artifacts | read-only token | no |
+| CI install matrix | read-only | yes (that is the test) |
+| Sync resolve | read-only | no |
+| Sync pull-request | contents and PR write | no (applies a patch) |
+| Bottle build and pour | read-only | yes |
+| Bottle publish | contents and PR write | no (uploads files) |
