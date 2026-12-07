@@ -46,7 +46,8 @@ jobs:
           # Build each bottle on the oldest runner image of its platform so it
           # also pours on newer releases of that OS.
           case "$FORMULA" in
-            ferrum-anvil-desktop) runners='["macos-15","macos-15-intel"]' ;;
+            ferrum-anvil-desktop) runners='["macos-15"]' ;;
+            ferrum-gitforgeops)   runners='["macos-15","ubuntu-24.04","ubuntu-24.04-arm"]' ;;
             ferrum-anvil-cli)     runners='["macos-15","macos-15-intel","ubuntu-24.04"]' ;;
             *)                    runners='["macos-15","macos-15-intel","ubuntu-24.04","ubuntu-24.04-arm"]' ;;
           esac

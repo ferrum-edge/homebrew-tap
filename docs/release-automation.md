@@ -55,7 +55,7 @@ The scheduled run makes this optional.
 |---|---|
 | Static checks | unit tests (selection, checksum rejection, regression, moved tags, URL pinning, rendering, bottles), generator determinism, `ruby -c`, `brew style`, `brew audit --strict --online`, `brew readall` |
 | Verify upstream artifacts | `sync-releases.py --verify` re-resolves exactly the locked releases (read-only; newer upstream releases are ignored) and fails if a tag, digest, file or evidence moved; `verify-artifacts.py` downloads and hashes every locked artifact and published bottle, and verifies attestations where present |
-| Install matrix | macOS 15 ARM64, macOS 15 Intel, Ubuntu 24.04 x86_64 and ARM64: fresh install with test dependencies, `brew linkage --test`, `brew test`; for Ferrum Edge and Anvil CLI, user data (an edited `ferrum.conf`; an encrypted Anvil profile with request history) seeded and reopened across uninstall and reinstall; a strict `brew upgrade` from the base revision when the formula changed (version and linked keg checked, data reopened); uninstall. Results and timings in the job summary. |
+| Install matrix | macOS 15 ARM64, macOS 15 Intel (formulae that support it), Ubuntu 24.04 x86_64 and ARM64: fresh install with test dependencies, `brew linkage --test`, `brew test`; for Ferrum Edge and Anvil CLI, user data (an edited `ferrum.conf`; an encrypted Anvil profile with request history) seeded and reopened across uninstall and reinstall; a strict `brew upgrade` from the base revision when the formula changed (version and linked keg checked, data reopened); uninstall. Results and timings in the job summary. |
 | Install matrix result | One stable check that passes only if every install job the change selected passed (or none were selected). Require this one, not the individual matrix jobs. |
 
 Pull requests run the install matrix for changed formulae only (all formulae when scripts, tests or
@@ -65,8 +65,8 @@ CI change). `main` and the weekly scheduled run cover everything.
 
 Manually dispatched per formula, normally after a source-built formula's version bump merges:
 
-1. **Build** on the oldest available runner image per platform (`macos-15`, `macos-15-intel`,
-   `ubuntu-24.04`, `ubuntu-24.04-arm`): install dependencies including test dependencies,
+1. **Build** on the oldest available runner image per supported platform (`macos-15`,
+   `macos-15-intel` for formulae that support Intel Macs, `ubuntu-24.04`, `ubuntu-24.04-arm`): install dependencies including test dependencies,
    `brew install --build-bottle`, `brew test`,
    `brew bottle --json --root-url=…/releases/download/<formula>-<version>`.
 2. **Pour** each bottle on a fresh runner, run `brew linkage --test` and `brew test`, and record

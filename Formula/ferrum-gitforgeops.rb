@@ -18,6 +18,13 @@ class FerrumGitforgeops < Formula
 
   uses_from_macos "git"
 
+  on_macos do
+    # Homebrew publishes no Intel macOS bottles (Tier 3 since September 2026),
+    # so Rust and LLVM would build from source for hours first. Not tested,
+    # so not offered; Intel Macs can use the container image instead.
+    depends_on arch: :arm64
+  end
+
   def install
     # Upstream publishes no native executables yet (container images are the
     # primary deployment), so build the exact tagged source. std_cargo_args
