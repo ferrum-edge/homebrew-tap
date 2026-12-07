@@ -14,7 +14,6 @@ class FerrumGitforgeops < Formula
   end
 
   depends_on "rust" => :build
-  depends_on "ferrum-edge/tap/ferrum-edge" => :test
 
   uses_from_macos "git"
 
@@ -54,10 +53,9 @@ class FerrumGitforgeops < Formula
     assert_match "gitforgeops #{version}", shell_output("#{bin}/gitforgeops version")
     assert_match "\"version\"", shell_output("#{bin}/gitforgeops version --format json")
 
-    # Validate a minimal GitOps repository offline with the real Ferrum Edge
-    # validator: no gateway, no credentials, no network.
+    # A minimal GitOps repository, validated offline: no gateway, no
+    # credentials, no network.
     ENV["FERRUM_ENV"] = "local"
-    ENV["FERRUM_EDGE_BINARY_PATH"] = (formula_opt_bin("ferrum-edge/tap/ferrum-edge")/"ferrum-edge").to_s
     system "git", "init", "--quiet"
     (testpath/".gitforgeops/config.yaml").write <<~YAML
       version: 1
@@ -81,6 +79,19 @@ class FerrumGitforgeops < Formula
         auth_mode: single
     YAML
     (testpath/"resources/ferrum/proxies/example.yaml").write proxy
+
+    # Without the Ferrum Edge validator, validation must fail closed.
+    ENV["FERRUM_EDGE_BINARY_PATH"] = (testpath/"no-ferrum-edge").to_s
+    refute_match "Validation passed", shell_output("#{bin}/gitforgeops validate 2>&1", 1)
+
+    # With Ferrum Edge from this tap installed (this tap's CI installs it
+    # first), run the real validator. It is deliberately not a dependency:
+    # Homebrew would then refuse to install GitForgeOps until the user also
+    # trusted the second formula.
+    validator = HOMEBREW_PREFIX/"opt/ferrum-edge/bin/ferrum-edge"
+    return unless validator.executable?
+
+    ENV["FERRUM_EDGE_BINARY_PATH"] = validator.to_s
     assert_match "Validation passed", shell_output("#{bin}/gitforgeops validate 2>&1")
 
     # A configuration the gateway would reject must fail validation.

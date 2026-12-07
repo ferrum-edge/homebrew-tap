@@ -16,6 +16,7 @@ docker run --rm "${platform[@]}" -v "$repo:/tap:ro" -e FORMULAE="$*" homebrew/br
   for f in $FORMULAE; do
     echo "== install $f"
     start=$(date +%s)
+    if [[ "$f" == "ferrum-gitforgeops" ]]; then brew install ferrum-edge/tap/ferrum-edge; fi
     brew install --include-test "ferrum-edge/tap/$f"
     echo "== installed $f in $(( $(date +%s) - start ))s"
     brew linkage --test "ferrum-edge/tap/$f" || brew linkage "ferrum-edge/tap/$f"

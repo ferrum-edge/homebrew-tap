@@ -30,6 +30,13 @@ while read -r dep; do
   brew trust --formula "$dep" >/dev/null
 done < <(brew deps --include-test --full-name "$qualified" | grep "^$tap/" || true)
 
+# Formulae from this tap that a test uses when present. They are never
+# declared as dependencies, because Homebrew would then refuse a fully
+# qualified install until the user also trusted the second formula.
+companion=""
+if [[ "$formula" == "ferrum-gitforgeops" ]]; then companion="$tap/ferrum-edge"; fi
+if [[ -n "$companion" ]]; then brew install "$companion"; fi
+
 # Version as Homebrew names the keg (version plus _revision).
 pkg_version() {
   brew info --json=v2 "$qualified" | python3 -I -c '
@@ -112,7 +119,10 @@ elapsed=$(( $(date +%s) - start ))
 echo "::endgroup::"
 echo "::group::linkage and test"
 brew linkage --test "$qualified"
-brew test --verbose "$qualified"
+brew test --verbose "$qualified" 2>&1 | tee "$work/test.log"
+if [[ "$formula" == "ferrum-gitforgeops" ]] && (( $(grep -c "gitforgeops validate" "$work/test.log") < 3 )); then
+  echo "the GitForgeOps test skipped the real Ferrum Edge validator" >&2; exit 1
+fi
 echo "::endgroup::"
 
 cellar="$(brew --cellar "$formula")"

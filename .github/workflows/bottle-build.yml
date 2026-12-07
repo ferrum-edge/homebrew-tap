@@ -79,6 +79,8 @@ jobs:
           brew deps --include-test --full-name "ferrum-edge/tap/$FORMULA" | { grep '^ferrum-edge/tap/' || true; } |
             while read -r dep; do brew trust --formula "$dep"; done
           brew install --only-dependencies --include-test "ferrum-edge/tap/$FORMULA"
+          # GitForgeOps' test runs the real Ferrum Edge validator when present.
+          if [[ "$FORMULA" == "ferrum-gitforgeops" ]]; then brew install ferrum-edge/tap/ferrum-edge; fi
           start=$(date +%s)
           brew install --build-bottle "ferrum-edge/tap/$FORMULA"
           echo "Build time: $(( $(date +%s) - start ))s on $(uname -m) $(uname -s)" >> "$GITHUB_STEP_SUMMARY"
@@ -121,6 +123,8 @@ jobs:
           brew deps --include-test --full-name "ferrum-edge/tap/$FORMULA" | { grep '^ferrum-edge/tap/' || true; } |
             while read -r dep; do brew trust --formula "$dep"; done
           brew install --only-dependencies --include-test "ferrum-edge/tap/$FORMULA"
+          # GitForgeOps' test runs the real Ferrum Edge validator when present.
+          if [[ "$FORMULA" == "ferrum-gitforgeops" ]]; then brew install ferrum-edge/tap/ferrum-edge; fi
           start=$(date +%s)
           brew install bottles/*.bottle*.tar.gz
           echo "Pour time: $(( $(date +%s) - start ))s; keg $(du -sh "$(brew --cellar "$FORMULA")" | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
