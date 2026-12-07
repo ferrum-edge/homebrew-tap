@@ -62,7 +62,7 @@ findings, and publishes the bottles on this repository's releases through a revi
 
 | Question | Finding |
 |---|---|
-| Apple Silicon and Intel | Separate bottles from `macos-14` (ARM64) and `macos-15-intel` runners; each pours on that OS release and newer |
+| Apple Silicon and Intel | Separate bottles from `macos-15` (ARM64) and `macos-15-intel` runners; each pours on that OS release and newer |
 | Prefix relocation | The app bundle holds no Homebrew prefix paths, so `brew bottle` marks it relocatable; the pour job confirms it on a runner that never built it |
 | Bundle and resource integrity | `codesign --verify --strict` runs in `brew test` after pouring; any changed file fails it |
 | Quarantine and Gatekeeper | Same as Approach A: no quarantine attribute, so no prompt, while `spctl` still rejects. A bottle is not a Developer ID signature |

@@ -46,9 +46,9 @@ jobs:
           # Build each bottle on the oldest runner image of its platform so it
           # also pours on newer releases of that OS.
           case "$FORMULA" in
-            ferrum-anvil-desktop) runners='["macos-14","macos-15-intel"]' ;;
-            ferrum-anvil-cli)     runners='["macos-14","macos-15-intel","ubuntu-24.04"]' ;;
-            *)                    runners='["macos-14","macos-15-intel","ubuntu-24.04","ubuntu-24.04-arm"]' ;;
+            ferrum-anvil-desktop) runners='["macos-15","macos-15-intel"]' ;;
+            ferrum-anvil-cli)     runners='["macos-15","macos-15-intel","ubuntu-24.04"]' ;;
+            *)                    runners='["macos-15","macos-15-intel","ubuntu-24.04","ubuntu-24.04-arm"]' ;;
           esac
           echo "runners=$runners" >> "$GITHUB_OUTPUT"
 
@@ -74,6 +74,10 @@ jobs:
           ROOT_URL: https://github.com/${{ github.repository }}/releases/download/${{ inputs.formula }}-${{ needs.plan.outputs.version }}
         run: |
           brew trust --formula "ferrum-edge/tap/$FORMULA"
+          # Test-only dependencies from this tap (GitForgeOps tests with Edge).
+          brew deps --include-test --full-name "ferrum-edge/tap/$FORMULA" | { grep '^ferrum-edge/tap/' || true; } |
+            while read -r dep; do brew trust --formula "$dep"; done
+          brew install --only-dependencies --include-test "ferrum-edge/tap/$FORMULA"
           start=$(date +%s)
           brew install --build-bottle "ferrum-edge/tap/$FORMULA"
           echo "Build time: $(( $(date +%s) - start ))s on $(uname -m) $(uname -s)" >> "$GITHUB_STEP_SUMMARY"
@@ -112,6 +116,10 @@ jobs:
           FORMULA: ${{ inputs.formula }}
         run: |
           brew trust --formula "ferrum-edge/tap/$FORMULA"
+          # Test-only dependencies from this tap (GitForgeOps tests with Edge).
+          brew deps --include-test --full-name "ferrum-edge/tap/$FORMULA" | { grep '^ferrum-edge/tap/' || true; } |
+            while read -r dep; do brew trust --formula "$dep"; done
+          brew install --only-dependencies --include-test "ferrum-edge/tap/$FORMULA"
           start=$(date +%s)
           brew install bottles/*.bottle*.tar.gz
           echo "Pour time: $(( $(date +%s) - start ))s; keg $(du -sh "$(brew --cellar "$FORMULA")" | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
@@ -150,18 +158,60 @@ jobs:
           pattern: bottle-*
           path: bottles
           merge-multiple: true
-      - name: Upload bottles to the tap release
+      - name: Stage bottles in a draft release, verify, then publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.formula }}-${{ needs.plan.outputs.version }}
+          ROOT_URL: https://github.com/${{ github.repository }}/releases/download/${{ inputs.formula }}-${{ needs.plan.outputs.version }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "$TAG bottles" --notes "Homebrew bottles for $TAG, built by .github/workflows/bottle-build.yml run ${{ github.run_id }}." --target "${{ github.sha }}"
-          # Release assets cannot contain '/' and GitHub rewrites some
-          # characters; brew bottle already names files for its download URL.
-          for f in bottles/*.tar.gz; do
-            gh release upload "$TAG" "$f" || { echo "::error::$f already published; bump rebuild instead"; exit 1; }
-          done
+          set -euo pipefail
+          # Assets go in while the release is a draft, so an immutable release
+          # is only ever published complete.
+          state="$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null || echo missing)"
+          case "$state" in
+            missing)
+              gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG bottles" \
+                --notes "Homebrew bottles for $TAG, built by .github/workflows/bottle-build.yml run $GITHUB_RUN_ID." ;;
+            true)
+              # Left over from a failed run: start the asset set again.
+              gh release view "$TAG" --json assets -q '.assets[].name' | while read -r asset; do
+                gh release delete-asset "$TAG" "$asset" --yes
+              done ;;
+            *)
+              echo "::error::Release $TAG is already published. Bottles for this version exist; build a new formula revision instead."
+              exit 1 ;;
+          esac
+          # `brew bottle` writes <name>--<version>...; Homebrew downloads
+          # <root_url>/<filename> from its JSON. Upload under that name.
+          mkdir upload
+          python3 -I - bottles upload > expected.txt <<'PY'
+          import hashlib, json, shutil, sys
+          from pathlib import Path
+          src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+          for path in sorted(src.glob("*.json")):
+              for entry in json.loads(path.read_text()).values():
+                  for tag, info in entry["bottle"]["tags"].items():
+                      local, remote = src / info["local_filename"], info["filename"]
+                      if hashlib.sha256(local.read_bytes()).hexdigest() != info["sha256"]:
+                          sys.exit(f"{local}: digest differs from brew bottle JSON")
+                      if (dst / remote).exists():
+                          sys.exit(f"duplicate bottle filename {remote}")
+                      shutil.copyfile(local, dst / remote)
+                      print(f"{info['sha256']}  {remote}")
+          PY
+          cat expected.txt
+          gh release upload "$TAG" upload/*
+          # What the draft holds is exactly what was tested.
+          mkdir hosted
+          gh release download "$TAG" --dir hosted
+          (cd hosted && sha256sum --strict -c ../expected.txt)
+          [[ "$(find hosted -type f | wc -l)" -eq "$(wc -l < expected.txt)" ]]
+          gh release edit "$TAG" --draft=false
+          # And Homebrew's public download URLs serve those bytes.
+          while read -r digest name; do
+            echo "$digest  -" > one.txt
+            curl -fsSL --retry 5 --retry-all-errors "$ROOT_URL/$name" | sha256sum --strict -c one.txt
+          done < expected.txt
       - name: Record bottles and open a pull request
         env:
           GH_TOKEN: ${{ github.token }}
