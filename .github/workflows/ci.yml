@@ -139,13 +139,43 @@ jobs:
       - name: Set up Homebrew
         uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022 # 2026.11.30.1
 
+      # The Intel macOS image ships a python.org Python whose /usr/local/bin
+      # symlinks block `brew link python@3.13` (Homebrew shares /usr/local on
+      # Intel). Runner hygiene only; nothing a user's Mac needs.
+      - name: Remove the runner image's python.org symlinks
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: find /usr/local/bin -maxdepth 1 -lname '*/Library/Frameworks/Python.framework/*' -print -delete
+
       - name: Install, test, upgrade and uninstall
         env:
           BASE: ${{ github.event.pull_request.base.sha || 'HEAD~1' }}
           FORMULA: ${{ matrix.formula }}
         run: |
           {
-            echo "| Formula | Platform | Version | Source | Install time | Keg size | Upgrade | Dependencies |"
-            echo "|---|---|---|---|---|---|---|---|"
+            echo "| Formula | Platform | Version | Source | Install time | Keg size | Upgrade | Data retained | Dependencies |"
+            echo "|---|---|---|---|---|---|---|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
           tests/lifecycle.sh "$FORMULA" "$BASE"
+
+  # The one check to require in branch protection. Matrix job names depend on
+  # which formulae a change touches, so requiring them individually would
+  # block pull requests that never create some of them.
+  install-result:
+    name: Install matrix result
+    needs: [static, install]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every selected install job passed
+        env:
+          STATIC: ${{ needs.static.result }}
+          INSTALL: ${{ needs.install.result }}
+          SELECTED: ${{ needs.static.outputs.formulae }}
+        run: |
+          echo "static=$STATIC install=$INSTALL selected=$SELECTED"
+          [[ "$STATIC" == "success" ]] || exit 1
+          # Nothing to install (e.g. docs-only change): the matrix is skipped.
+          if [[ "$SELECTED" == "[]" ]]; then [[ "$INSTALL" == "skipped" ]]; exit; fi
+          [[ "$INSTALL" == "success" ]]
