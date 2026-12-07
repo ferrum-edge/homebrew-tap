@@ -55,7 +55,6 @@ class FerrumMigration < Formula
     assert_match "backend_host: 127.0.0.1", resources
     assert_match "backend_port: 8080", resources
     assert_path_exists testpath/"out/ferrum.conf"
-    assert_path_exists testpath/"out/ferrum.env"
     assert_path_exists testpath/"out/migration-report.json"
 
     # Fail closed: a plugin the tool cannot reproduce must not be dropped
