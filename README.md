@@ -137,9 +137,12 @@ upgrades and uninstalls; a newer template is written beside them as `*.default`.
 
 ## Integrity is not operating-system signing
 
-Every artifact this tap installs is pinned to an exact release and verified against a SHA-256 digest
-that was cross-checked against the upstream release's own checksum files before the formula was
-published. That protects against tampering in transit and against swapped release assets.
+Every artifact this tap installs is pinned to an exact release and a SHA-256 digest that Homebrew
+checks at install time. Before a formula is published, upstream release binaries and the Migration
+source distribution are cross-checked against the upstream release's own checksum files. GitHub
+source archives (GitForgeOps, Anvil Desktop) have no upstream checksum file: the tap hashes the
+archive itself and confirms the tag still points to the recorded commit, and CI re-checks both. That
+protects against tampering in transit and against swapped release assets or moved tags.
 
 It is not Apple Developer ID signing or notarization, nor Windows Authenticode. Ferrum Edge LLC does
 not currently hold an Apple Developer ID. Binaries carry ad-hoc signatures only. See
