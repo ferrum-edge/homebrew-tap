@@ -1,7 +1,30 @@
-# Ferrum Edge Homebrew Tap
+<p align="center">
+  <img src="docs/ferrum_homebrew_tap.png" alt="Ferrum Homebrew Tap" width="400" />
+</p>
 
-Install, upgrade and remove [Ferrum Edge](https://ferrumedge.com) products with standard
-[Homebrew](https://brew.sh) commands on macOS (Apple Silicon and Intel) and Linux.
+<h1 align="center">Ferrum Homebrew Tap</h1>
+
+<p align="center"><b>Install. Upgrade. Forge ahead.</b></p>
+
+<p align="center">
+  <a href="https://github.com/ferrum-edge/homebrew-tap/actions/workflows/ci.yml"><img src="https://github.com/ferrum-edge/homebrew-tap/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
+  <a href="https://github.com/ferrum-edge/homebrew-tap/actions/workflows/sync-releases.yml"><img src="https://github.com/ferrum-edge/homebrew-tap/actions/workflows/sync-releases.yml/badge.svg?branch=main" alt="Sync releases" /></a>
+  <a href="https://github.com/ferrum-edge/homebrew-tap/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue" alt="License" /></a>
+  <a href="#supported-platforms"><img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey?logo=homebrew" alt="Platforms: macOS and Linux" /></a>
+  <img src="https://img.shields.io/badge/Homebrew-6%2B-orange?logo=homebrew" alt="Homebrew 6 or later" />
+  <a href="#integrity-is-not-operating-system-signing"><img src="https://img.shields.io/badge/artifacts-SHA--256%20pinned-brightgreen" alt="Every artifact pinned to an exact release and SHA-256 digest" /></a>
+</p>
+
+<p align="center">
+  <a href="https://ferrumedge.com/homebrew">Website</a> &middot;
+  <a href="#supported-platforms">Supported platforms</a> &middot;
+  <a href="#tap-trust">Tap trust</a> &middot;
+  <a href="docs/architecture.md">Architecture</a>
+</p>
+
+The official Homebrew tap for [Ferrum Edge LLC](https://ferrumedge.com) products. Install, upgrade
+and remove them with standard [Homebrew](https://brew.sh) commands on macOS (Apple Silicon and
+Intel) and Linux.
 
 ```bash
 # API gateway
@@ -138,4 +161,19 @@ changes nothing about these terms.
 - [macOS security and Anvil Desktop](docs/macos-security.md)
 - [Troubleshooting](docs/troubleshooting.md)
 
-Report security issues privately as described in [SECURITY.md](SECURITY.md).
+## Related projects
+
+Each formula installs an upstream release from its own repository:
+
+- [Ferrum Edge](https://github.com/ferrum-edge/ferrum-edge) (`ferrum-edge`): the gateway
+- [Ferrum Anvil](https://github.com/ferrum-edge/ferrum-anvil) (`ferrum-anvil-cli`, `ferrum-anvil-desktop`): the API client
+- [Ferrum Migration](https://github.com/ferrum-edge/ferrum-migration) (`ferrum-migration`): the configuration converter
+- [Ferrum Edge GitForgeOps](https://github.com/ferrum-edge/ferrum-edge-git-forge-ops) (`ferrum-gitforgeops`): gateway configuration by pull request
+
+To deploy the server-side products (Edge, Foundry, Nexus) onto Docker Compose, Kubernetes or Linux
+VMs instead, see [Ferrum Bastion](https://github.com/ferrum-edge/ferrum-bastion).
+
+## Security
+
+Report security issues privately as described in [SECURITY.md](SECURITY.md). Vulnerabilities in a
+product itself go to that product's repository.
