@@ -7,7 +7,10 @@ name: Sync releases
 
 on:
   schedule:
-    - cron: "23 */6 * * *"
+    # Daily. Sync PRs wait for code-owner review anyway, so polling every six
+    # hours bought nothing; dispatch by hand (or send `ferrum-release`) to
+    # sync a release sooner.
+    - cron: "23 9 * * *"
   workflow_dispatch:
     inputs:
       product:
