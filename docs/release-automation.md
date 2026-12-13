@@ -2,7 +2,7 @@
 
 ## Release sync (`.github/workflows/sync-releases.yml`)
 
-Runs every six hours, on demand, and on a `repository_dispatch` of type `ferrum-release`
+Runs daily (09:23 UTC), on demand, and on a `repository_dispatch` of type `ferrum-release`
 (`client_payload.formula` optional). For each product, in parallel:
 
 1. **Resolve** (read-only token): `sync-releases.py --product X` finds the highest stable release,
