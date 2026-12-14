@@ -438,6 +438,27 @@ class GenerateTests(unittest.TestCase):
             with self.subTest(cellar=bad), self.assertRaisesRegex(tap_common.SyncError, "unsupported bottle cellar"):
                 generate.render("ferrum-gitforgeops", lock)
 
+    def test_mixed_cellars_keep_tags_and_digests_in_columns(self):
+        lock = self.lock("ferrum-gitforgeops")
+        lock["bottle"] = {
+            "version": lock["version"],
+            "root_url": f"https://github.com/ferrum-edge/homebrew-tap/releases/download/ferrum-gitforgeops-{lock['version']}",
+            "rebuild": 0,
+            "files": {
+                "arm64_tahoe": {"cellar": "any_skip_relocation", "sha256": "2" * 64},
+                "x86_64_linux": {"cellar": "any", "sha256": "1" * 64},
+                "arm64_linux": {"cellar": "/home/linuxbrew/.linuxbrew/Cellar", "sha256": "3" * 64},
+            },
+        }
+        text = generate.render("ferrum-gitforgeops", lock)
+        lines = [line for line in text.splitlines() if line.startswith("    sha256 cellar:")]
+        self.assertEqual(len(lines), 3)
+        tag_columns = {line.index(tag + ":") for line, tag in zip(lines, ("arm64_tahoe", "arm64_linux", "x86_64_linux"))}
+        digest_columns = {line.index('"' + digit * 64) for line, digit in zip(lines, "231")}
+        self.assertEqual(len(tag_columns), 1, lines)
+        self.assertEqual(len(digest_columns), 1, lines)
+        self.assertTrue(all(line.startswith("    sha256 cellar: ") for line in lines))
+
     def test_recorded_brew_bottle_json_renders_a_pourable_cellar(self):
         # End to end over the publish job's two steps, with the JSON shape of `brew bottle --json`
         # (Homebrew 7: "cellar" => bottle_cellar.to_s at the bottle level, none per tag).

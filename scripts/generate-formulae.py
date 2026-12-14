@@ -58,6 +58,7 @@ def bottle_block(lock: dict[str, Any]) -> str:
     if bottle.get("rebuild"):
         lines.append(f"    rebuild {int(bottle['rebuild'])}")
     width = max(len(tag) for tag in bottle["files"]) + 1
+    rows = []
     for tag in sorted(bottle["files"], key=_bottle_order):
         entry = bottle["files"][tag]
         if not BOTTLE_TAG.match(tag):
@@ -65,8 +66,12 @@ def bottle_block(lock: dict[str, Any]) -> str:
         digest = entry["sha256"]
         if not SHA256_RE.match(digest):
             raise SyncError(f"{lock['formula']}: bad bottle digest for {tag}")
-        cellar_text = cellar_dsl(lock["formula"], tag, entry["cellar"])
-        lines.append(f"    sha256 cellar: {cellar_text}, {(tag + ':').ljust(width)} \"{digest}\"")
+        rows.append((f"cellar: {cellar_dsl(lock['formula'], tag, entry['cellar'])},", tag, digest))
+    # Align tags and digests in columns, as `brew bottle --merge` does, even when the cellars
+    # differ in length (`:any` beside `:any_skip_relocation`); `brew style` enforces it.
+    cellar_width = max(len(cellar) for cellar, _, _ in rows)
+    for cellar, tag, digest in rows:
+        lines.append(f"    sha256 {cellar.ljust(cellar_width)} {(tag + ':').ljust(width)} \"{digest}\"")
     lines.append("  end")
     return "\n".join(lines) + "\n"
 
