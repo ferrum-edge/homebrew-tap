@@ -8,7 +8,10 @@ attestations with `gh attestation verify` wherever the lock records one, and
 checks source archives, license files and Python resources the same way.
 
 It never executes what it downloads, so it is safe to run in any job.
-Exit 0 when everything matches, 1 otherwise.
+Exit 0 when everything matches, 1 otherwise. Every --product name must be in
+the catalog (exit 2 before any download otherwise), and each named product
+must have a lock with something to verify for the selected platforms. Without
+--product, a catalog entry that has no lock yet is skipped.
 """
 
 from __future__ import annotations
@@ -78,15 +81,29 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     products = load_products()
+    # Names given with --product must exist, and each must end up checked;
+    # without --product, a catalog entry that has no lock yet is skipped.
+    requested = list(dict.fromkeys(args.product or []))
+    unknown = [name for name in requested if name not in products]
+    if unknown:
+        parser.error(f"unknown product(s): {', '.join(unknown)}")
     platforms = set(args.platform or PLATFORMS)
     fetcher = Fetcher()
     failed = False
-    for formula in args.product or sorted(products):
+    for formula in requested or sorted(products):
         lock = load_lock(formula)
         if lock is None:
-            print(f"{formula}: no lock, skipped")
+            if requested:
+                failed = True
+                print(f"{formula}: FAILED: no release lock; run scripts/sync-releases.py --product {formula} first", file=sys.stderr)
+            else:
+                print(f"{formula}: no lock, skipped")
             continue
-        for label, item in entries(lock, platforms):
+        selected = list(entries(lock, platforms))
+        if not selected and requested:
+            failed = True
+            print(f"{formula}: FAILED: the lock lists nothing to verify for the selected platforms", file=sys.stderr)
+        for label, item in selected:
             try:
                 with tempfile.TemporaryDirectory() as tmp:
                     path = Path(tmp) / "artifact"
