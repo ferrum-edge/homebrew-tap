@@ -163,6 +163,14 @@ jobs:
           find /usr/local/bin /usr/local/include /usr/local/lib /usr/local/share /usr/local/etc \
             -type l -lname '*openssl@1.1*' -print -delete 2>/dev/null || true
 
+      # The static job's Ubuntu Bash 5 accepts an empty "${array[@]}" under `set -u`;
+      # macOS's /bin/bash 3.2 does not (issue #10), so run the script argument checks here too.
+      - name: Shell script arguments under macOS /bin/bash
+        if: runner.os == 'macOS'
+        run: |
+          /bin/bash --version | head -1
+          python3 -I -m unittest discover -s tests -p 'test_shell_scripts.py' -v
+
       - name: Install, test, upgrade and uninstall
         env:
           BASE: ${{ github.event.pull_request.base.sha || 'HEAD~1' }}
