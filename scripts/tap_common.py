@@ -210,6 +210,10 @@ ELF_MAGIC = b"\x7fELF"
 SHT_GNU_VERNEED = 0x6FFFFFFE
 VER_FLG_WEAK = 0x2
 GLIBC_VERSION_RE = re.compile(r"^GLIBC_(\d+(?:\.\d+)+)$")
+# Version names glibc uses for loader ABI markers rather than symbol sets, with
+# the release that introduced each. Any other GLIBC_* name is refused, so a new
+# marker cannot slip under the floor unnoticed.
+GLIBC_ABI_MARKERS = {"GLIBC_ABI_DT_RELR": (2, 36)}
 GLIBC_FLOOR_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
 
 
@@ -271,9 +275,15 @@ def _elf_glibc_versions(data: bytes, what: str) -> set[tuple[int, ...]]:
                     stop = strings.find(b"\0", name)
                     if name >= len(strings) or stop < 0:
                         raise SyncError(f"{what}: version name outside the dynamic string table")
-                    match = GLIBC_VERSION_RE.match(strings[name:stop].decode("ascii", "replace"))
-                    if match and not flags & VER_FLG_WEAK:
-                        found.add(tuple(int(part) for part in match.group(1).split(".")))
+                    version = strings[name:stop].decode("ascii", "replace")
+                    if version.startswith("GLIBC_") and not flags & VER_FLG_WEAK:
+                        match = GLIBC_VERSION_RE.match(version)
+                        if match:
+                            found.add(tuple(int(part) for part in match.group(1).split(".")))
+                        elif version in GLIBC_ABI_MARKERS:
+                            found.add(GLIBC_ABI_MARKERS[version])
+                        else:
+                            raise SyncError(f"{what}: unknown glibc version requirement {version}")
                     if next_aux == 0:
                         break
                     aux += next_aux

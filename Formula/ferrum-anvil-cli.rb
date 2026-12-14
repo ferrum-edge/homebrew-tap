@@ -51,15 +51,19 @@ class FerrumAnvilCli < Formula
 
   conflicts_with "foundry", because: "both install an `anvil` executable"
 
+  # An undetermined system glibc (Version::NULL) counts as too old, as it does
+  # for Homebrew's own glibc checks.
   def self.glibc_too_old?
     glibc = OS::Linux::Glibc.system_version
-    !glibc.null? && glibc < Version.new("2.38")
+    glibc.null? || glibc < Version.new("2.38")
   end
 
   def install
     if OS.linux? && self.class.glibc_too_old?
-      odie "anvil #{version} needs glibc 2.38 or newer, and this system has glibc " \
-           "#{OS::Linux::Glibc.system_version}. See https://github.com/ferrum-edge/homebrew-tap#supported-platforms"
+      glibc = OS::Linux::Glibc.system_version
+      found = glibc.null? ? "its glibc version could not be determined" : "this system has glibc #{glibc}"
+      odie "anvil #{version} needs glibc 2.38 or newer, and #{found}. " \
+           "See https://github.com/ferrum-edge/homebrew-tap#supported-platforms"
     end
 
     bin.install "anvil"

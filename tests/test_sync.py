@@ -376,6 +376,15 @@ class GlibcFloorTests(TempLockDir):
             archive.addfile(link)
         self.assertEqual(tap_common.glibc_floor(self.write("cli.tar.gz", buffer.getvalue())), "2.41")
 
+    def test_loader_abi_markers_count_and_unknown_glibc_names_are_refused(self):
+        relr = [("libc.so.6", [("GLIBC_2.34", 0), ("GLIBC_ABI_DT_RELR", 0)]), ("libstdc++.so.6", [("GLIBCXX_3.4.32", 0)])]
+        self.assertEqual(tap_common.glibc_floor(self.write("relr", make_elf(relr))), "2.36")
+        weak = [("libc.so.6", [("GLIBC_2.34", 0), ("GLIBC_ABI_SOMETHING_NEW", tap_common.VER_FLG_WEAK)])]
+        self.assertEqual(tap_common.glibc_floor(self.write("weak", make_elf(weak))), "2.34")
+        for name in ("GLIBC_ABI_SOMETHING_NEW", "GLIBC_PRIVATE"):
+            with self.subTest(name=name), self.assertRaisesRegex(tap_common.SyncError, f"unknown glibc version requirement {name}"):
+                tap_common.glibc_floor(self.write(name, make_elf([("libc.so.6", [("GLIBC_2.34", 0), (name, 0)])])))
+
     def test_no_glibc_need_returns_none(self):
         self.assertIsNone(tap_common.glibc_floor(self.write("static", make_elf([("libgcc_s.so.1", [("GCC_3.0", 0)])]))))
 
@@ -549,7 +558,11 @@ class GenerateTests(unittest.TestCase):
         text = generate.render("ferrum-anvil-cli", lock)
         self.assertIn(f'glibc < Version.new("{floor}")', text)
         self.assertIn(f'reason "The bottle needs glibc {floor} or newer."', text)
+        # Pin the guard itself: an always-true satisfy or a disabled install check must fail here.
+        self.assertIn("    satisfy { !OS.linux? || !self.class.glibc_too_old? }\n", text)
+        self.assertIn(f'    glibc.null? || glibc < Version.new("{floor}")\n', text)
         install = text.split("\n  def install\n", 1)[1].split("\n  end\n", 1)[0]
+        self.assertTrue(install.startswith("    if OS.linux? && self.class.glibc_too_old?\n"), install)
         self.assertLess(install.index("odie"), install.index('bin.install "anvil"'))
         lock["requirements"]["linux_x86_64"]["glibc"] = "2.41"
         raised = generate.render("ferrum-anvil-cli", lock)
@@ -592,6 +605,66 @@ class GenerateTests(unittest.TestCase):
         lock["bottle"]["version"] = "0.9.0"
         with self.assertRaisesRegex(tap_common.SyncError, "bottle metadata is for"):
             generate.render("ferrum-gitforgeops", lock)
+
+
+GUARD_PROBE = r"""
+require "json"
+require "tmpdir"
+require "os/linux/glibc"
+path = ARGV.fetch(0)
+formula = Formulary.from_contents("ferrum-anvil-cli", Pathname(path), File.read(path))
+formula.define_singleton_method(:odie) { |message| raise "odie: #{message}" }
+# Keep `install` away from the real Cellar: everything it writes goes to a scratch prefix.
+scratch = Pathname(Dir.mktmpdir)
+formula.define_singleton_method(:prefix) { |*| scratch }
+real_linux = OS.method(:linux?)
+results = { "macos_pour" => formula.pour_bottle? }
+OS.define_singleton_method(:linux?) { true }
+[["old", Version.new("2.17")], ["floor", Version.new(ARGV.fetch(1))], ["newer", Version.new("9.99")],
+ ["unknown", Version::NULL]].each do |label, glibc|
+  OS::Linux::Glibc.instance_variable_set(:@system_version, glibc)
+  install = begin
+    formula.install
+    "ran"
+  rescue => e
+    e.message.start_with?("odie: ") ? e.message : "ran"
+  end
+  results[label] = { "pour" => formula.pour_bottle?, "install" => install }
+end
+OS.define_singleton_method(:linux?, real_linux)
+puts JSON.generate(results)
+"""
+
+
+@unittest.skipUnless(shutil.which("brew"), "needs Homebrew to load the formula")
+class FormulaGuardBehaviourTests(unittest.TestCase):
+    """Loads Formula/ferrum-anvil-cli.rb with Homebrew's own loader and runs the guard."""
+
+    def test_old_and_unknown_glibc_are_refused_and_newer_is_accepted(self):
+        import os
+        import subprocess
+
+        floor = json.loads((ROOT / "manifests" / "releases" / "ferrum-anvil-cli.json").read_text())["requirements"]["linux_x86_64"]["glibc"]
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "probe.rb"
+            probe.write_text(GUARD_PROBE)
+            env = dict(os.environ, HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_ENV_HINTS="1")
+            out = subprocess.run(
+                ["brew", "ruby", str(probe), str(ROOT / "Formula" / "ferrum-anvil-cli.rb"), floor],
+                capture_output=True, text=True, check=True, env=env, cwd=tmp, timeout=300,
+            ).stdout
+        results = json.loads(out.strip().splitlines()[-1])
+        self.assertTrue(results["macos_pour"] or sys.platform != "darwin")
+        for label in ("old", "unknown"):
+            with self.subTest(glibc=label):
+                self.assertFalse(results[label]["pour"])
+                self.assertRegex(results[label]["install"], rf"^odie: anvil \S+ needs glibc {re.escape(floor)} or newer")
+        self.assertIn("this system has glibc 2.17", results["old"]["install"])
+        self.assertIn("could not be determined", results["unknown"]["install"])
+        for label in ("floor", "newer"):
+            with self.subTest(glibc=label):
+                self.assertTrue(results[label]["pour"])
+                self.assertFalse(results[label]["install"].startswith("odie"), results[label]["install"])
 
 
 class RecordBottleTests(unittest.TestCase):
