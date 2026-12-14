@@ -50,6 +50,21 @@ class SyncError(Exception):
     """A release failed validation; nothing should be written for it."""
 
 
+# What a per-product loop reports instead of stopping. Fetcher lets HTTP 404
+# and 410 through as HTTPError so optional lookups (json_or_none) can treat a
+# missing resource as absent; anywhere else they mean a required resource is
+# missing, which fails that product only.
+PRODUCT_ERRORS = (SyncError, urllib.error.HTTPError)
+
+
+def failure_message(err: Exception) -> str:
+    """One line for a PRODUCT_ERRORS failure; an HTTPError names its URL."""
+    if isinstance(err, urllib.error.HTTPError):
+        err.close()
+        return f"{err.url}: HTTP {err.code} {err.reason}"
+    return str(err)
+
+
 def parse_version(text: str) -> tuple[int, int, int]:
     match = SEMVER_RE.match(text)
     if not match:
