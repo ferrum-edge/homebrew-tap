@@ -3,10 +3,11 @@
 # Homebrew Linux image. Usage: tests/docker-linux.sh [--platform linux/amd64] formula...
 # The tap is mounted read-only and tapped from a local clone; nothing is pushed.
 set -euo pipefail
-platform=()
-if [[ "${1:-}" == "--platform" ]]; then platform=(--platform "$2"); shift 2; fi
+# Non-empty array: Bash 3.2 (macOS /bin/bash) treats an empty "${x[@]}" as unbound under `set -u`.
+run_args=(run --rm)
+if [[ "${1:-}" == "--platform" ]]; then run_args+=(--platform "$2"); shift 2; fi
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-docker run --rm "${platform[@]}" -v "$repo:/tap:ro" -e FORMULAE="$*" homebrew/brew:latest bash -euo pipefail -c '
+docker "${run_args[@]}" -v "$repo:/tap:ro" -e FORMULAE="$*" homebrew/brew:latest bash -euo pipefail -c '
   export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1
   git config --global --add safe.directory "*"
   brew update --quiet >/dev/null 2>&1 || brew update
