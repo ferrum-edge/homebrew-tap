@@ -75,7 +75,8 @@ class FerrumAnvilDesktop < Formula
 
       To show it in Finder's Applications folder, create a link once (it follows
       upgrades because it points at the opt path):
-        ln -sfn "#{opt_prefix}/Ferrum Anvil.app" ~/Applications/
+        mkdir -p ~/Applications
+        ln -sfn "#{opt_prefix}/Ferrum Anvil.app" ~/Applications/"Ferrum Anvil.app"
 
       Homebrew manages updates for this copy: use `brew upgrade`. Profiles and
       workspaces (shared with the CLI and the DMG build) are kept in
