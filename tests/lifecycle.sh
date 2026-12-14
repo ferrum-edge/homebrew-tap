@@ -146,7 +146,18 @@ cellar="$(brew --cellar "$formula")"
 size="$(du -sh "$cellar" | cut -f1)"
 deps="$(brew deps --installed "$qualified" | tr '\n' ' ')"
 version="$(brew list --versions "$formula")"
-bottled="$(brew info --json=v2 "$qualified" | python3 -I -c 'import json,sys; d=json.load(sys.stdin)["formulae"][0]; print("bottle" if d["installed"][0].get("poured_from_bottle") else "built here")')"
+# A published bottle for this platform must pour. A cellar the bottle DSL cannot match (a string
+# "any_skip_relocation" instead of the symbol, #17) makes Homebrew build from source instead, which
+# would otherwise still pass every step here.
+bottle_tag="$(brew ruby -e 'print Utils::Bottles.tag')"
+bottled="$(brew info --json=v2 "$qualified" | BOTTLE_TAG="$bottle_tag" python3 -I -c '
+import json, os, sys
+formula = json.load(sys.stdin)["formulae"][0]
+poured = bool(formula["installed"][0].get("poured_from_bottle"))
+files = ((formula.get("bottle") or {}).get("stable") or {}).get("files") or {}
+if os.environ["BOTTLE_TAG"] in files and not poured:
+    sys.exit("%s has a bottle for %s but was built from source" % (formula["full_name"], os.environ["BOTTLE_TAG"]))
+print("bottle" if poured else "built here")')"
 
 if [[ "$formula" == "ferrum-anvil-desktop" && "$(uname)" == "Darwin" ]]; then
   app="$(brew --prefix "$formula")/Ferrum Anvil.app"

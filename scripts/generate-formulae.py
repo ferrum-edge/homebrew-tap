@@ -33,6 +33,11 @@ from tap_common import (  # noqa: E402
 )
 
 PLACEHOLDER = re.compile(r"\{\{([a-z0-9_.]+)\}\}")
+# Cellars a bottle can pour into from any prefix. `brew bottle --json` writes them as
+# plain strings ("any_skip_relocation"); the bottle DSL needs symbols, because a string
+# is read as a literal Cellar path, which never matches, so the bottle would never pour.
+RELOCATABLE_CELLARS = ("any", "any_skip_relocation")
+CELLAR_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
 BOTTLE_TAG = re.compile(r"^(arm64_|)(tahoe|sequoia|sonoma|ventura|monterey|big_sur)$|^(x86_64|arm64)_linux$")
 
 
@@ -60,11 +65,20 @@ def bottle_block(lock: dict[str, Any]) -> str:
         digest = entry["sha256"]
         if not SHA256_RE.match(digest):
             raise SyncError(f"{lock['formula']}: bad bottle digest for {tag}")
-        cellar = entry["cellar"]
-        cellar_text = f":{cellar.lstrip(':')}" if cellar.startswith(":") else f'"{cellar}"'
+        cellar_text = cellar_dsl(lock["formula"], tag, entry["cellar"])
         lines.append(f"    sha256 cellar: {cellar_text}, {(tag + ':').ljust(width)} \"{digest}\"")
     lines.append("  end")
     return "\n".join(lines) + "\n"
+
+
+def cellar_dsl(formula: str, tag: str, cellar: str) -> str:
+    """Render a recorded cellar the way `brew bottle --merge` does."""
+    name = cellar[1:] if cellar.startswith(":") else cellar  # older locks wrote ":any_skip_relocation"
+    if name in RELOCATABLE_CELLARS:
+        return f":{name}"
+    if CELLAR_PATH.match(cellar):
+        return f'"{cellar}"'
+    raise SyncError(f"{formula}: unsupported bottle cellar {cellar!r} for {tag}")
 
 
 def _bottle_order(tag: str) -> tuple[int, str]:
