@@ -43,13 +43,16 @@ def entries(lock: dict, platforms: set[str]):
 
 
 def download(fetcher: Fetcher, url: str, dest: Path) -> tuple[str, int]:
-    digest, size = hashlib.sha256(), 0
-    with fetcher._open(url, accept="application/octet-stream") as response, dest.open("wb") as out:
-        while chunk := response.read(1 << 20):
-            digest.update(chunk)
-            size += len(chunk)
-            out.write(chunk)
-    return digest.hexdigest(), size
+    def consume(body) -> tuple[str, int]:
+        # Each attempt starts the file and the digest again.
+        digest = hashlib.sha256()
+        with dest.open("wb") as out:
+            while chunk := body.read(1 << 20):
+                digest.update(chunk)
+                out.write(chunk)
+        return digest.hexdigest(), body.size
+
+    return fetcher.fetch(url, "application/octet-stream", consume)
 
 
 def verify_attestation(path: Path, repository: str, tag: str, commit: str, signer_workflow: str | None = None) -> None:
