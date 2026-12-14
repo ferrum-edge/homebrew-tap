@@ -11,6 +11,8 @@ import hashlib
 import json
 import os
 import re
+import struct
+import tarfile
 import time
 import urllib.error
 import urllib.parse
@@ -44,6 +46,8 @@ ALLOWED_HOSTS = {
 USER_AGENT = "ferrum-edge-homebrew-tap-sync/1"
 MAX_JSON_BYTES = 16 * 1024 * 1024
 MAX_TEXT_BYTES = 1024 * 1024
+MAX_ARTIFACT_BYTES = 1024 * 1024 * 1024
+MAX_ELF_BYTES = 512 * 1024 * 1024
 
 
 class SyncError(Exception):
@@ -153,6 +157,19 @@ class Fetcher:
                 size += len(chunk)
         return digest.hexdigest(), size
 
+    def download(self, url: str, dest: Path) -> tuple[str, int]:
+        """Save the body to dest and return its SHA-256 and size."""
+        digest = hashlib.sha256()
+        size = 0
+        with self._open(url, accept="application/octet-stream") as response, dest.open("wb") as out:
+            while chunk := response.read(1 << 20):
+                size += len(chunk)
+                if size > MAX_ARTIFACT_BYTES:
+                    raise SyncError(f"artifact too large: {url}")
+                digest.update(chunk)
+                out.write(chunk)
+        return digest.hexdigest(), size
+
 
 class _AllowlistRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: N802 - stdlib signature
@@ -198,3 +215,131 @@ def write_lock(formula: str, data: dict[str, Any]) -> bool:
     tmp.write_text(text)
     tmp.replace(path)
     return True
+
+
+# --------------------------------------------------------------------------
+# glibc floor of a Linux executable
+# --------------------------------------------------------------------------
+
+ELF_MAGIC = b"\x7fELF"
+SHT_GNU_VERNEED = 0x6FFFFFFE
+VER_FLG_WEAK = 0x2
+GLIBC_VERSION_RE = re.compile(r"^GLIBC_(\d+(?:\.\d+)+)$")
+# Version names glibc uses for loader ABI markers rather than symbol sets, with
+# the release that introduced each. Any other GLIBC_* name is refused, so a new
+# marker cannot slip under the floor unnoticed.
+GLIBC_ABI_MARKERS = {"GLIBC_ABI_DT_RELR": (2, 36)}
+GLIBC_FLOOR_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
+
+
+def _elf_glibc_versions(data: bytes, what: str) -> set[tuple[int, ...]]:
+    """Return the GLIBC_x.y versions an ELF file requires (its .gnu.version_r).
+
+    Weak references are left out: the dynamic loader starts a program whose
+    weak version needs are missing (it only leaves those symbols unbound), so
+    they do not raise the floor. Reads the file as data; nothing is executed.
+    """
+    try:
+        elf_class, encoding = data[4], data[5]
+        end = {1: "<", 2: ">"}.get(encoding)
+        if end is None:
+            raise SyncError(f"{what}: unknown ELF data encoding {encoding}")
+        if elf_class == 2:
+            shoff, = struct.unpack_from(end + "Q", data, 0x28)
+            shentsize, shnum = struct.unpack_from(end + "HH", data, 0x3A)
+            header = end + "IIQQQQIIQQ"
+        elif elf_class == 1:
+            shoff, = struct.unpack_from(end + "I", data, 0x20)
+            shentsize, shnum = struct.unpack_from(end + "HH", data, 0x2E)
+            header = end + "IIIIIIIIII"
+        else:
+            raise SyncError(f"{what}: unknown ELF class {elf_class}")
+        if shoff == 0:
+            raise SyncError(f"{what}: ELF file has no section headers")
+        if shentsize < struct.calcsize(header):
+            raise SyncError(f"{what}: ELF section header entries are too small")
+
+        def section(index: int) -> tuple[int, int, int, int, int]:
+            fields = struct.unpack_from(header, data, shoff + index * shentsize)
+            # sh_type, sh_offset, sh_size, sh_link, sh_info
+            return fields[1], fields[4], fields[5], fields[6], fields[7]
+
+        if shnum == 0:
+            # More sections than fit in e_shnum: the count is in section 0.
+            shnum = section(0)[2]
+        if shoff + shnum * shentsize > len(data):
+            raise SyncError(f"{what}: ELF section headers run past the end of the file")
+
+        found: set[tuple[int, ...]] = set()
+        for index in range(shnum):
+            sh_type, offset, size, link, info = section(index)
+            if sh_type != SHT_GNU_VERNEED:
+                continue
+            if link >= shnum or offset + size > len(data):
+                raise SyncError(f"{what}: malformed .gnu.version_r section")
+            _, str_offset, str_size, _, _ = section(link)
+            if str_offset + str_size > len(data):
+                raise SyncError(f"{what}: malformed dynamic string table")
+            strings = data[str_offset : str_offset + str_size]
+            entry = offset
+            for _ in range(info):
+                _, aux_count, _, aux_offset, next_entry = struct.unpack_from(end + "HHIII", data, entry)
+                aux = entry + aux_offset
+                for _ in range(aux_count):
+                    _, flags, _, name, next_aux = struct.unpack_from(end + "IHHII", data, aux)
+                    stop = strings.find(b"\0", name)
+                    if name >= len(strings) or stop < 0:
+                        raise SyncError(f"{what}: version name outside the dynamic string table")
+                    version = strings[name:stop].decode("ascii", "replace")
+                    if version.startswith("GLIBC_") and not flags & VER_FLG_WEAK:
+                        match = GLIBC_VERSION_RE.match(version)
+                        if match:
+                            found.add(tuple(int(part) for part in match.group(1).split(".")))
+                        elif version in GLIBC_ABI_MARKERS:
+                            found.add(GLIBC_ABI_MARKERS[version])
+                        else:
+                            raise SyncError(f"{what}: unknown glibc version requirement {version}")
+                    if next_aux == 0:
+                        break
+                    aux += next_aux
+                if next_entry == 0:
+                    break
+                entry += next_entry
+        return found
+    except (struct.error, IndexError) as err:
+        raise SyncError(f"{what}: malformed ELF file ({err})") from err
+
+
+def glibc_floor(path: Path) -> str | None:
+    """Return the newest glibc version that a Linux artifact requires.
+
+    The artifact is either an ELF executable or a tar archive; for an archive
+    every ELF file in it counts. Returns None when nothing in it requires a
+    versioned glibc symbol (for example a static or musl build).
+    """
+    found: set[tuple[int, ...]] = set()
+    with path.open("rb") as handle:
+        magic = handle.read(4)
+    if magic == ELF_MAGIC:
+        if path.stat().st_size > MAX_ELF_BYTES:
+            raise SyncError(f"{path.name}: ELF file too large to inspect")
+        found |= _elf_glibc_versions(path.read_bytes(), path.name)
+    elif tarfile.is_tarfile(path):
+        with tarfile.open(path, "r:*") as archive:
+            for member in archive:
+                if not member.isreg():
+                    continue
+                if member.size > MAX_ELF_BYTES:
+                    raise SyncError(f"{path.name}: {member.name} too large to inspect")
+                handle = archive.extractfile(member)
+                if handle is None:
+                    continue
+                with handle:
+                    data = handle.read()
+                if data[:4] == ELF_MAGIC:
+                    found |= _elf_glibc_versions(data, f"{path.name}:{member.name}")
+    else:
+        raise SyncError(f"{path.name}: neither an ELF executable nor a tar archive")
+    if not found:
+        return None
+    return ".".join(str(part) for part in max(found))

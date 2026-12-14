@@ -13,6 +13,8 @@ For every product in manifests/products.json this script:
    itself publishes (a `.sha256` sidecar or a SHA256SUMS manifest).
 5. Checks release evidence (Anvil's release-evidence.json) and records
    whether GitHub artifact attestations exist for each binary.
+   For a Linux platform marked `glibc_floor`, it downloads the artifact and
+   records the newest glibc version its executables require.
 6. Refuses version regressions and refuses a release whose tag or asset
    digests changed after the tap recorded them.
 7. Writes manifests/releases/<formula>.json deterministically.
@@ -29,6 +31,7 @@ import argparse
 import json
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +44,7 @@ from tap_common import (  # noqa: E402
     SyncError,
     dump_json,
     failure_message,
+    glibc_floor,
     load_lock,
     load_products,
     parse_version,
@@ -241,6 +245,12 @@ def resolve_github_binary(fetcher: Fetcher, product: dict, release: dict, versio
             "attested": attested,
         }
     result: dict[str, Any] = {"artifacts": artifacts}
+    requirements = {}
+    for platform, spec in sorted(product["platforms"].items()):
+        if spec.get("glibc_floor"):
+            requirements[platform] = {"glibc": read_glibc_floor(fetcher, platform, artifacts[platform])}
+    if requirements:
+        result["requirements"] = requirements
     files = {}
     for key, path in sorted(product.get("files", {}).items()):
         url = f"https://raw.githubusercontent.com/{repository}/{commit}/{path}"
@@ -256,6 +266,27 @@ def resolve_github_binary(fetcher: Fetcher, product: dict, release: dict, versio
                 bound.setdefault(spec["evidence_target"], {})[art["asset"]] = (art["sha256"], art["size"])
         result["evidence"] = load_evidence(fetcher, product, release, version, commit, sorted(bound), bound)
     return result
+
+
+def read_glibc_floor(fetcher: Fetcher, platform: str, artifact: dict) -> str:
+    """Download a Linux artifact and read the newest glibc its executables need.
+
+    Homebrew installs a prebuilt executable unchanged, so it runs only where the
+    host's glibc is at least this new; the formula renders the value into a
+    check that refuses older hosts. Reading it from the release bytes keeps the
+    check right when upstream moves its build host to a newer distribution.
+    """
+    if not platform.startswith("linux_"):
+        raise SyncError(f"glibc_floor is only meaningful for Linux platforms, not {platform}")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / artifact["asset"]
+        digest, size = fetcher.download(artifact["url"], path)
+        if digest != artifact["sha256"] or size != artifact["size"]:
+            raise SyncError(f"{artifact['asset']}: downloaded bytes differ from the release asset")
+        floor = glibc_floor(path)
+    if floor is None:
+        raise SyncError(f"{artifact['asset']}: no versioned glibc requirement found; remove glibc_floor for {platform}")
+    return floor
 
 
 def load_evidence(
@@ -356,6 +387,9 @@ def resolve(fetcher: Fetcher, formula: str, product: dict, release: dict, versio
 
 
 IMMUTABLE_FIELDS = ("tag", "commit", "artifacts", "source", "files", "resources")
+# Derived from the immutable fields by the tap's own checks: `--verify` requires
+# them to match, `--relock` rewrites them when those checks change.
+DERIVED_FIELDS = ("evidence", "requirements")
 
 
 def verify_locked(fetcher: Fetcher, formula: str, product: dict, *, relock: bool = False) -> dict:
@@ -366,7 +400,8 @@ def verify_locked(fetcher: Fetcher, formula: str, product: dict, *, relock: bool
 
     With relock=True, the immutable fields (tag, commit, artifact and file
     digests) must still match, and the lock is rewritten with freshly derived
-    metadata such as release evidence. Used when the tap's own checks change.
+    metadata such as release evidence and the glibc floor. Used when the tap's
+    own checks change.
     """
     current = load_lock(formula)
     if current is None:
@@ -382,7 +417,7 @@ def verify_locked(fetcher: Fetcher, formula: str, product: dict, *, relock: bool
         raise SyncError(f"{formula}: locked tag {current['tag']} does not match version {current['version']}")
     release["_repository"] = repository
     resolved = resolve(fetcher, formula, product, release, current["version"])
-    for field in IMMUTABLE_FIELDS + (() if relock else ("evidence",)):
+    for field in IMMUTABLE_FIELDS + (() if relock else DERIVED_FIELDS):
         if current.get(field) != resolved.get(field):
             raise SyncError(f"{formula} {current['version']}: upstream {field} changed after the tap locked it")
     status = {"formula": formula, "from": current["version"], "to": current["version"], "status": "verified"}
