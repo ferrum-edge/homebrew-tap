@@ -564,10 +564,14 @@ class GenerateTests(unittest.TestCase):
         install = text.split("\n  def install\n", 1)[1].split("\n  end\n", 1)[0]
         self.assertTrue(install.startswith("    if OS.linux? && self.class.glibc_too_old?\n"), install)
         self.assertLess(install.index("odie"), install.index('bin.install "anvil"'))
-        lock["requirements"]["linux_x86_64"]["glibc"] = "2.41"
+        major, minor = floor.split(".")[:2]
+        higher = f"{major}.{int(minor) + 1}"
+        lock["requirements"]["linux_x86_64"]["glibc"] = higher
         raised = generate.render("ferrum-anvil-cli", lock)
-        self.assertIn('Version.new("2.41")', raised)
-        self.assertNotIn(floor, raised.replace(lock["version"], ""))
+        self.assertIn(f'Version.new("{higher}")', raised)
+        self.assertIn(f"needs glibc {higher} or newer", raised)
+        self.assertNotIn(f'Version.new("{floor}")', raised)
+        self.assertNotIn(f"needs glibc {floor} or newer", raised)
         for bad, message in (('2.38") || system("id', "unsafe|not a glibc"), ("2.x", "not a glibc version")):
             lock["requirements"]["linux_x86_64"]["glibc"] = bad
             with self.subTest(value=bad), self.assertRaisesRegex(tap_common.SyncError, message):
@@ -614,20 +618,25 @@ require "os/linux/glibc"
 path = ARGV.fetch(0)
 formula = Formulary.from_contents("ferrum-anvil-cli", Pathname(path), File.read(path))
 formula.define_singleton_method(:odie) { |message| raise "odie: #{message}" }
-# Keep `install` away from the real Cellar: everything it writes goes to a scratch prefix.
-scratch = Pathname(Dir.mktmpdir)
-formula.define_singleton_method(:prefix) { |*| scratch }
+# Keep `install` away from the real Cellar: it runs in a scratch build directory that holds
+# the files the archive ships, and installs into a scratch prefix.
+build = Pathname(Dir.mktmpdir)
+%w[anvil LICENSE LICENSE-COMMERCIAL.md THIRD_PARTY_LICENSES.md].each { |name| (build/name).write("stub") }
+Dir.chdir(build)
 real_linux = OS.method(:linux?)
 results = { "macos_pour" => formula.pour_bottle? }
 OS.define_singleton_method(:linux?) { true }
 [["old", Version.new("2.17")], ["floor", Version.new(ARGV.fetch(1))], ["newer", Version.new("9.99")],
  ["unknown", Version::NULL]].each do |label, glibc|
   OS::Linux::Glibc.instance_variable_set(:@system_version, glibc)
+  scratch = Pathname(Dir.mktmpdir)
+  formula.define_singleton_method(:prefix) { |*| scratch }
+  %w[anvil LICENSE LICENSE-COMMERCIAL.md THIRD_PARTY_LICENSES.md].each { |name| (build/name).write("stub") }
   install = begin
     formula.install
-    "ran"
+    (scratch/"bin/anvil").file? ? "ran" : "error: anvil was not installed"
   rescue => e
-    e.message.start_with?("odie: ") ? e.message : "ran"
+    e.message.start_with?("odie: ") ? e.message : "error: #{e.class}: #{e.message}"
   end
   results[label] = { "pour" => formula.pour_bottle?, "install" => install }
 end
@@ -664,7 +673,7 @@ class FormulaGuardBehaviourTests(unittest.TestCase):
         for label in ("floor", "newer"):
             with self.subTest(glibc=label):
                 self.assertTrue(results[label]["pour"])
-                self.assertFalse(results[label]["install"].startswith("odie"), results[label]["install"])
+                self.assertEqual(results[label]["install"], "ran")
 
 
 class RecordBottleTests(unittest.TestCase):
