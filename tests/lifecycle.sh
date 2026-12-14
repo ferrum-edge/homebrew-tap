@@ -146,17 +146,17 @@ cellar="$(brew --cellar "$formula")"
 size="$(du -sh "$cellar" | cut -f1)"
 deps="$(brew deps --installed "$qualified" | tr '\n' ' ')"
 version="$(brew list --versions "$formula")"
-# A published bottle for this platform must pour. A cellar the bottle DSL cannot match (a string
-# "any_skip_relocation" instead of the symbol, #17) makes Homebrew build from source instead, which
-# would otherwise still pass every step here.
-bottle_tag="$(brew ruby -e 'print Utils::Bottles.tag')"
-bottled="$(brew info --json=v2 "$qualified" | BOTTLE_TAG="$bottle_tag" python3 -I -c '
+# A published bottle Homebrew would use on this platform (its own tag, or an older macOS it accepts)
+# must pour. A cellar the bottle DSL cannot match (a string "any_skip_relocation" instead of the
+# symbol, #17) makes Homebrew build from source instead, which would otherwise pass every step here.
+# Match tags only, as `tag?` does: Homebrew's `bottled?` also checks the cellar and would hide that.
+has_bottle="$(brew ruby -e 'print Formulary.factory(ARGV.fetch(0)).stable.bottle_specification.tag?(Utils::Bottles.tag)' "$qualified" | tail -n 1)"
+bottled="$(brew info --json=v2 "$qualified" | HAS_BOTTLE="$has_bottle" python3 -I -c '
 import json, os, sys
 formula = json.load(sys.stdin)["formulae"][0]
 poured = bool(formula["installed"][0].get("poured_from_bottle"))
-files = ((formula.get("bottle") or {}).get("stable") or {}).get("files") or {}
-if os.environ["BOTTLE_TAG"] in files and not poured:
-    sys.exit("%s has a bottle for %s but was built from source" % (formula["full_name"], os.environ["BOTTLE_TAG"]))
+if os.environ["HAS_BOTTLE"] == "true" and not poured:
+    sys.exit("%s has a bottle for this platform but was built from source" % formula["full_name"])
 print("bottle" if poured else "built here")')"
 
 if [[ "$formula" == "ferrum-anvil-desktop" && "$(uname)" == "Darwin" ]]; then
