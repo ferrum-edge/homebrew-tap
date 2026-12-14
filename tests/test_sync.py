@@ -487,6 +487,17 @@ class DesktopCaveatTests(unittest.TestCase):
             self.assertEqual(os.readlink(link), str(opt / "Ferrum Anvil.app"))
             self.assertEqual(list(old.iterdir()), [], "no link was created inside the old app")
 
+    def test_an_app_bundle_already_in_applications_is_left_alone(self):
+        # A copy dragged in from the DMG must not gain a link inside it.
+        with tempfile.TemporaryDirectory() as tmp:
+            home, opt = Path(tmp) / "home", Path(tmp) / "opt"
+            bundle = home / "Applications" / "Ferrum Anvil.app"
+            (bundle / "Contents").mkdir(parents=True)
+            (opt / "Ferrum Anvil.app").mkdir(parents=True)
+            self.run_caveat(home, opt)
+            self.assertFalse(bundle.is_symlink())
+            self.assertEqual(sorted(p.name for p in bundle.iterdir()), ["Contents"])
+
 
 if __name__ == "__main__":
     unittest.main()
