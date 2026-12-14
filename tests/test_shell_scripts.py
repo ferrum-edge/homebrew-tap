@@ -49,7 +49,8 @@ class ShellScriptArguments(unittest.TestCase):
             stub.write_text(RECORDER)
             stub.chmod(0o755)
         self.record = self.tmp / "record.jsonl"
-        self.env = dict(os.environ, PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}", RECORD=str(self.record))
+        # brew is a recorder here, so the formula guard tests that load formulae with it are skipped.
+        self.env = dict(os.environ, PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}", RECORD=str(self.record), TAP_BREW_TESTS="skip")
         self.assertTrue(bashes(), "no bash found")
 
     def run_script(self, bash: str, script: str, *args: str) -> list[list[str]]:

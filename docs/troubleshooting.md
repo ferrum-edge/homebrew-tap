@@ -11,6 +11,12 @@ Tools match your macOS. Update them in System Settings → Software Update, or r
 affects the binary-backed formulae, because Homebrew treats a formula without a bottle as a source
 install.
 
+**`anvil X needs glibc N or newer, and this system has glibc M`**
+The Anvil CLI Linux binary is built upstream against a recent glibc and Homebrew runs it on your
+system's glibc. Use a distribution with that glibc or newer (for 1.1.0: Ubuntu 24.04, Debian 13,
+Fedora 39, RHEL 10), or run Anvil from its [release archive](https://github.com/ferrum-edge/ferrum-anvil/releases)
+on such a host. The check stops the install before anything is linked.
+
 **`ferrum-anvil-cli` conflicts with `foundry`**
 Both install an `anvil` command. Uninstall one, or run the other by full path.
 

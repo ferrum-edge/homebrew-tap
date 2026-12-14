@@ -53,12 +53,19 @@ Only platforms that upstream builds and this tap's CI installs and tests are lis
 | Formula | Command | macOS Apple Silicon | macOS Intel | Linux x86_64 | Linux ARM64 | How it installs |
 |---|---|:-:|:-:|:-:|:-:|---|
 | `ferrum-edge` | `ferrum-edge` | yes | yes | yes | yes | Upstream release binary, SHA-256 verified |
-| `ferrum-anvil-cli` | `anvil` | yes | yes | yes | no upstream build | Upstream release archive, SHA-256 verified |
+| `ferrum-anvil-cli` | `anvil` | yes | yes | yes, glibc 2.38 or newer | no upstream build | Upstream release archive, SHA-256 verified |
 | `ferrum-migration` | `ferrum-migrate` | yes | yes | yes | yes | PyPI sdist in a private Python 3.13 virtualenv |
 | `ferrum-gitforgeops` | `gitforgeops` | yes | no (see below) | yes | yes | Built from the tagged source (bottles when published) |
 | `ferrum-anvil-desktop` | `ferrum-anvil-desktop` | yes | no (see below) | n/a | n/a | Built from the tagged source on your Mac (bottles when published) |
 
 Apple Silicon Macs get native ARM64 builds; Rosetta is never required.
+
+**Linux glibc.** CI installs and tests the Linux rows on Ubuntu 24.04. Anvil CLI's Linux binary is
+built upstream against glibc 2.38 and Homebrew runs it on the system glibc, so it needs a
+distribution with glibc 2.38 or newer, such as Ubuntu 24.04, Debian 13, Fedora 39 or RHEL 10. On
+older ones (Ubuntu 22.04, Debian 12, RHEL 9, Amazon Linux 2023) the install stops with a message
+naming both versions instead of linking an `anvil` that cannot start. The formula reads the minimum
+from each release's binary, so the check follows upstream if it moves.
 
 **Intel Macs.** Homebrew moved Intel macOS to its
 [Tier 3](https://docs.brew.sh/Support-Tiers#tier-3) in September 2026 and no longer publishes Intel

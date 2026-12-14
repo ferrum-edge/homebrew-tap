@@ -10,11 +10,15 @@ from __future__ import annotations
 import copy
 import hashlib
 import importlib.util
+import io
 import json
 import os
+import re
 import shutil
+import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -74,8 +78,60 @@ class FakeFetcher:
         data = self._get(url)
         return sha(data), len(data)
 
+    def download(self, url, dest):
+        data = self._get(url)
+        Path(dest).write_bytes(data)
+        return sha(data), len(data)
 
-def edge_release(version="1.2.0", tag=None, *, prerelease=False, draft=False, digests=None, sidecars=None, drop=()):
+
+def make_elf(needs, *, elf_class=2, big_endian=False):
+    """Build a minimal ELF file whose .gnu.version_r lists `needs`.
+
+    `needs` is a list of (library, [(version name, vna_flags), ...]).
+    """
+    end = ">" if big_endian else "<"
+    strings = bytearray(b"\0")
+
+    def add(text):
+        offset = len(strings)
+        strings.extend(text.encode() + b"\0")
+        return offset
+
+    verneed = bytearray()
+    for index, (library, versions) in enumerate(needs):
+        last = index == len(needs) - 1
+        verneed += struct.pack(end + "HHIII", 1, len(versions), add(library), 16, 0 if last else 16 + 16 * len(versions))
+        for number, (name, flags) in enumerate(versions):
+            verneed += struct.pack(end + "IHHII", 0, flags, 2 + number, add(name), 0 if number == len(versions) - 1 else 16)
+    shstrtab = b"\0.dynstr\0.gnu.version_r\0.shstrtab\0"
+    ehsize, section_format = (64, end + "IIQQQQIIQQ") if elf_class == 2 else (52, end + "IIIIIIIIII")
+    dynstr_at = ehsize
+    verneed_at = dynstr_at + len(strings)
+    shstrtab_at = verneed_at + len(verneed)
+    shoff = shstrtab_at + len(shstrtab)
+    sections = [
+        (0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        (1, 3, 0, 0, dynstr_at, len(strings), 0, 0, 1, 0),
+        (9, tap_common.SHT_GNU_VERNEED, 0, 0, verneed_at, len(verneed), 1, len(needs), 4, 0),
+        (24, 3, 0, 0, shstrtab_at, len(shstrtab), 0, 0, 1, 0),
+    ]
+    shentsize = struct.calcsize(section_format)
+    ident = b"\x7fELF" + bytes([elf_class, 2 if big_endian else 1, 1]) + bytes(9)
+    if elf_class == 2:
+        header = struct.pack(end + "HHIQQQIHHHHHH", 2, 62, 1, 0, 0, shoff, 0, ehsize, 0, 0, shentsize, len(sections), 3)
+    else:
+        header = struct.pack(end + "HHIIIIIHHHHHH", 2, 3, 1, 0, 0, shoff, 0, ehsize, 0, 0, shentsize, len(sections), 3)
+    body = ident + header + bytes(strings) + bytes(verneed) + shstrtab
+    return body + b"".join(struct.pack(section_format, *fields) for fields in sections)
+
+
+ANVIL_LIKE_NEEDS = [
+    ("libgcc_s.so.1", [("GCC_4.2.0", 0)]),
+    ("libc.so.6", [("GLIBC_2.2.5", 0), ("GLIBC_2.34", 0), ("GLIBC_2.38", 0), ("GLIBC_2.39", tap_common.VER_FLG_WEAK)]),
+]
+
+
+def edge_release(version="1.2.0", tag=None, *, prerelease=False, draft=False, digests=None, sidecars=None, drop=(), bodies=None):
     tag = tag or f"v{version}"
     assets, routes = [], {}
     names = {
@@ -87,7 +143,7 @@ def edge_release(version="1.2.0", tag=None, *, prerelease=False, draft=False, di
     for platform, name in names.items():
         if name in drop:
             continue
-        body = f"{name}-{version}".encode()
+        body = (bodies or {}).get(name, f"{name}-{version}".encode())
         digest = (digests or {}).get(name, sha(body))
         url = f"https://github.com/ferrum-edge/ferrum-edge/releases/download/{tag}/{name}"
         assets.append({"name": name, "size": len(body), "digest": f"sha256:{digest}" if digest else None, "browser_download_url": url, "state": "uploaded"})
@@ -290,6 +346,107 @@ class SyncTests(TempLockDir):
             self.run_sync(edge_routes([(release, routes)]))
 
 
+class GlibcFloorTests(TempLockDir):
+    def write(self, name, data):
+        path = self.tmp / name
+        path.write_bytes(data)
+        return path
+
+    def test_floor_is_the_newest_non_weak_glibc_version(self):
+        # The weak GLIBC_2.39 need does not stop the loader, so it does not count.
+        self.assertEqual(tap_common.glibc_floor(self.write("anvil", make_elf(ANVIL_LIKE_NEEDS))), "2.38")
+
+    def test_versions_compare_numerically_across_libraries(self):
+        needs = [("libc.so.6", [("GLIBC_2.9", 0), ("GLIBC_2.17", 0)]), ("libm.so.6", [("GLIBC_2.29", 0)])]
+        self.assertEqual(tap_common.glibc_floor(self.write("bin", make_elf(needs))), "2.29")
+        self.assertEqual(tap_common.glibc_floor(self.write("bin32", make_elf(needs, elf_class=1, big_endian=True))), "2.29")
+
+    def test_every_elf_file_in_a_tar_archive_counts(self):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            for name, data in (
+                ("anvil-cli-9.9.9/LICENSE", b"license text"),
+                ("anvil-cli-9.9.9/anvil", make_elf(ANVIL_LIKE_NEEDS)),
+                ("anvil-cli-9.9.9/helper", make_elf([("libc.so.6", [("GLIBC_2.41", 0)])])),
+            ):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            link = tarfile.TarInfo("anvil-cli-9.9.9/link")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "anvil"
+            archive.addfile(link)
+        self.assertEqual(tap_common.glibc_floor(self.write("cli.tar.gz", buffer.getvalue())), "2.41")
+
+    def test_loader_abi_markers_count_and_unknown_glibc_names_are_refused(self):
+        relr = [("libc.so.6", [("GLIBC_2.34", 0), ("GLIBC_ABI_DT_RELR", 0)]), ("libstdc++.so.6", [("GLIBCXX_3.4.32", 0)])]
+        self.assertEqual(tap_common.glibc_floor(self.write("relr", make_elf(relr))), "2.36")
+        weak = [("libc.so.6", [("GLIBC_2.34", 0), ("GLIBC_ABI_SOMETHING_NEW", tap_common.VER_FLG_WEAK)])]
+        self.assertEqual(tap_common.glibc_floor(self.write("weak", make_elf(weak))), "2.34")
+        for name in ("GLIBC_ABI_SOMETHING_NEW", "GLIBC_PRIVATE"):
+            with self.subTest(name=name), self.assertRaisesRegex(tap_common.SyncError, f"unknown glibc version requirement {name}"):
+                tap_common.glibc_floor(self.write(name, make_elf([("libc.so.6", [("GLIBC_2.34", 0), (name, 0)])])))
+
+    def test_no_glibc_need_returns_none(self):
+        self.assertIsNone(tap_common.glibc_floor(self.write("static", make_elf([("libgcc_s.so.1", [("GCC_3.0", 0)])]))))
+
+    def test_malformed_input_is_a_sync_error(self):
+        elf = make_elf(ANVIL_LIKE_NEEDS)
+        for name, data in (("truncated", elf[: len(elf) - 20]), ("short", elf[:8]), ("text", b"not an executable")):
+            with self.subTest(name=name), self.assertRaises(tap_common.SyncError):
+                tap_common.glibc_floor(self.write(name, data))
+
+    def floor_product(self):
+        product = copy.deepcopy(self.products["ferrum-edge"])
+        product["platforms"]["linux_x86_64"]["glibc_floor"] = True
+        self.products["ferrum-edge"] = product
+        return product
+
+    def test_sync_records_the_floor_of_the_release_binary(self):
+        self.floor_product()
+        routes = edge_routes([edge_release("1.2.0", bodies={"ferrum-edge-linux-x86_64": make_elf(ANVIL_LIKE_NEEDS)})])
+        self.run_sync(routes)
+        lock = tap_common.load_lock("ferrum-edge")
+        self.assertEqual(lock["requirements"], {"linux_x86_64": {"glibc": "2.38"}})
+        # Only the marked platform is downloaded.
+        result, fetcher = self.run_sync(routes, verify=True)
+        self.assertEqual(result["status"], "verified")
+        self.assertNotIn("https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.2.0/ferrum-edge-linux-aarch64", fetcher.requested)
+
+    def test_verify_and_relock_check_the_recorded_floor(self):
+        self.floor_product()
+        routes = edge_routes([edge_release("1.2.0", bodies={"ferrum-edge-linux-x86_64": make_elf(ANVIL_LIKE_NEEDS)})])
+        self.run_sync(routes)
+        lock = tap_common.load_lock("ferrum-edge")
+        lock["requirements"]["linux_x86_64"]["glibc"] = "2.17"
+        tap_common.write_lock("ferrum-edge", lock)
+        with self.assertRaisesRegex(tap_common.SyncError, "requirements changed after the tap locked it"):
+            self.run_sync(routes, verify=True)
+        result = sync.sync_product(FakeFetcher(routes), "ferrum-edge", self.products["ferrum-edge"], verify=False, write=True, relock=True)
+        self.assertEqual(result["status"], "relocked")
+        self.assertEqual(tap_common.load_lock("ferrum-edge")["requirements"]["linux_x86_64"]["glibc"], "2.38")
+
+    def test_sync_refuses_a_marked_artifact_without_a_glibc_need(self):
+        self.floor_product()
+        routes = edge_routes([edge_release("1.2.0", bodies={"ferrum-edge-linux-x86_64": make_elf([])})])
+        with self.assertRaisesRegex(tap_common.SyncError, "no versioned glibc requirement"):
+            self.run_sync(routes)
+        self.assertIsNone(tap_common.load_lock("ferrum-edge"))
+
+    def test_sync_reads_the_floor_only_from_the_admitted_bytes(self):
+        self.floor_product()
+        release, routes = edge_release("1.2.0", bodies={"ferrum-edge-linux-x86_64": make_elf(ANVIL_LIKE_NEEDS)})
+        routes[f"https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.2.0/ferrum-edge-linux-x86_64"] = make_elf([("libc.so.6", [("GLIBC_2.17", 0)])])
+        with self.assertRaisesRegex(tap_common.SyncError, "downloaded bytes differ"):
+            self.run_sync(edge_routes([(release, routes)]))
+
+    def test_glibc_floor_only_on_linux_platforms(self):
+        product = self.floor_product()
+        product["platforms"]["macos_arm64"]["glibc_floor"] = True
+        with self.assertRaisesRegex(tap_common.SyncError, "only meaningful for Linux"):
+            self.run_sync(edge_routes([edge_release("1.2.0", bodies={"ferrum-edge-linux-x86_64": make_elf(ANVIL_LIKE_NEEDS)})]))
+
+
 class ManifestTests(unittest.TestCase):
     def test_parse_manifest_conflicting_entries(self):
         text = f"{'1' * 64}  a.tar.gz\n{'2' * 64}  ./a.tar.gz\n"
@@ -397,6 +554,44 @@ class GenerateTests(unittest.TestCase):
         lock = self.lock("ferrum-migration")
         self.assertIn(f"-{lock['version']}.tar.gz", lock["source"]["url"])
 
+    def test_anvil_cli_refuses_hosts_below_the_recorded_glibc_floor(self):
+        lock = self.lock("ferrum-anvil-cli")
+        floor = lock["requirements"]["linux_x86_64"]["glibc"]
+        text = generate.render("ferrum-anvil-cli", lock)
+        self.assertIn(f'glibc < Version.new("{floor}")', text)
+        self.assertIn(f'reason "The bottle needs glibc {floor} or newer."', text)
+        # Pin the guard itself: an always-true satisfy or a disabled install check must fail here.
+        self.assertIn("    satisfy { !OS.linux? || !self.class.glibc_too_old? }\n", text)
+        self.assertIn(f'    glibc.null? || glibc < Version.new("{floor}")\n', text)
+        install = text.split("\n  def install\n", 1)[1].split("\n  end\n", 1)[0]
+        self.assertTrue(install.startswith("    if OS.linux? && self.class.glibc_too_old?\n"), install)
+        self.assertLess(install.index("odie"), install.index('bin.install "anvil"'))
+        major, minor = floor.split(".")[:2]
+        higher = f"{major}.{int(minor) + 1}"
+        lock["requirements"]["linux_x86_64"]["glibc"] = higher
+        raised = generate.render("ferrum-anvil-cli", lock)
+        self.assertIn(f'Version.new("{higher}")', raised)
+        self.assertIn(f"needs glibc {higher} or newer", raised)
+        self.assertNotIn(f'Version.new("{floor}")', raised)
+        self.assertNotIn(f"needs glibc {floor} or newer", raised)
+        for bad, message in (('2.38") || system("id', "unsafe|not a glibc"), ("2.x", "not a glibc version")):
+            lock["requirements"]["linux_x86_64"]["glibc"] = bad
+            with self.subTest(value=bad), self.assertRaisesRegex(tap_common.SyncError, message):
+                generate.render("ferrum-anvil-cli", lock)
+        del lock["requirements"]
+        with self.assertRaisesRegex(tap_common.SyncError, "requirements.linux_x86_64.glibc"):
+            generate.render("ferrum-anvil-cli", lock)
+
+    def test_templates_use_only_glibc_floors_that_sync_records(self):
+        products = tap_common.load_products()
+        for formula, product in products.items():
+            template = (ROOT / "scripts" / "templates" / f"{formula}.rb.tmpl").read_text()
+            used = set(re.findall(r"\{\{requirements\.([a-z0-9_]+)\.glibc\}\}", template))
+            marked = {platform for platform, spec in product.get("platforms", {}).items() if spec.get("glibc_floor")}
+            with self.subTest(formula=formula):
+                self.assertEqual(used, marked)
+                self.assertTrue(all(platform.startswith("linux_") for platform in marked))
+
     def test_bottle_block_rendering_and_stale_bottles(self):
         lock = self.lock("ferrum-gitforgeops")
         lock["bottle"] = {
@@ -416,6 +611,78 @@ class GenerateTests(unittest.TestCase):
         lock["bottle"]["version"] = "0.9.0"
         with self.assertRaisesRegex(tap_common.SyncError, "bottle metadata is for"):
             generate.render("ferrum-gitforgeops", lock)
+
+
+GUARD_PROBE = r"""
+require "json"
+require "tmpdir"
+require "os/linux/glibc"
+path = ARGV.fetch(0)
+formula = Formulary.from_contents("ferrum-anvil-cli", Pathname(path), File.read(path))
+formula.define_singleton_method(:odie) { |message| raise "odie: #{message}" }
+# Keep `install` away from the real Cellar: it runs in a scratch build directory that holds
+# the files the archive ships, and installs into a scratch prefix.
+build = Pathname(Dir.mktmpdir)
+%w[anvil LICENSE LICENSE-COMMERCIAL.md THIRD_PARTY_LICENSES.md].each { |name| (build/name).write("stub") }
+Dir.chdir(build)
+real_linux = OS.method(:linux?)
+results = { "macos_pour" => formula.pour_bottle? }
+OS.define_singleton_method(:linux?) { true }
+[["old", Version.new("2.17")], ["floor", Version.new(ARGV.fetch(1))], ["newer", Version.new("9.99")],
+ ["unknown", Version::NULL]].each do |label, glibc|
+  OS::Linux::Glibc.instance_variable_set(:@system_version, glibc)
+  scratch = Pathname(Dir.mktmpdir)
+  formula.define_singleton_method(:prefix) { |*| scratch }
+  %w[anvil LICENSE LICENSE-COMMERCIAL.md THIRD_PARTY_LICENSES.md].each { |name| (build/name).write("stub") }
+  install = begin
+    formula.install
+    (scratch/"bin/anvil").file? ? "ran" : "error: anvil was not installed"
+  rescue => e
+    e.message.start_with?("odie: ") ? e.message : "error: #{e.class}: #{e.message}"
+  end
+  results[label] = { "pour" => formula.pour_bottle?, "install" => install }
+end
+OS.define_singleton_method(:linux?, real_linux)
+puts JSON.generate(results)
+"""
+
+
+def brew_tests_enabled() -> bool:
+    # TAP_BREW_TESTS=require (scripts/validate-formulae.sh, so CI's Homebrew job cannot skip
+    # these), skip (tests that replace brew with a recorder), or unset: run when brew exists.
+    mode = __import__("os").environ.get("TAP_BREW_TESTS", "")
+    return mode == "require" or (mode != "skip" and shutil.which("brew") is not None)
+
+
+@unittest.skipUnless(brew_tests_enabled(), "needs Homebrew to load the formula")
+class FormulaGuardBehaviourTests(unittest.TestCase):
+    """Loads Formula/ferrum-anvil-cli.rb with Homebrew's own loader and runs the guard."""
+
+    def test_old_and_unknown_glibc_are_refused_and_newer_is_accepted(self):
+        import os
+        import subprocess
+
+        floor = json.loads((ROOT / "manifests" / "releases" / "ferrum-anvil-cli.json").read_text())["requirements"]["linux_x86_64"]["glibc"]
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "probe.rb"
+            probe.write_text(GUARD_PROBE)
+            env = dict(os.environ, HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_ENV_HINTS="1")
+            out = subprocess.run(
+                ["brew", "ruby", str(probe), str(ROOT / "Formula" / "ferrum-anvil-cli.rb"), floor],
+                capture_output=True, text=True, check=True, env=env, cwd=tmp, timeout=300,
+            ).stdout
+        results = json.loads(out.strip().splitlines()[-1])
+        self.assertTrue(results["macos_pour"] or sys.platform != "darwin")
+        for label in ("old", "unknown"):
+            with self.subTest(glibc=label):
+                self.assertFalse(results[label]["pour"])
+                self.assertRegex(results[label]["install"], rf"^odie: anvil \S+ needs glibc {re.escape(floor)} or newer")
+        self.assertIn("this system has glibc 2.17", results["old"]["install"])
+        self.assertIn("could not be determined", results["unknown"]["install"])
+        for label in ("floor", "newer"):
+            with self.subTest(glibc=label):
+                self.assertTrue(results[label]["pour"])
+                self.assertEqual(results[label]["install"], "ran")
 
 
 class RecordBottleTests(unittest.TestCase):
