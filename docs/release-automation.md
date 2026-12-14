@@ -79,6 +79,12 @@ Manually dispatched per formula, normally after a source-built formula's version
    hosted bottles. An already published release is never modified; a leftover draft from a failed
    run is emptied and refilled.
 
+`brew bottle --json` records relocatable cellars as plain strings (`"any_skip_relocation"`). The
+generator renders them as the symbols the bottle DSL needs (`cellar: :any_skip_relocation`), as
+`brew bottle --merge` does: a string there is a literal Cellar path, and Homebrew would build from
+source instead of pouring. `tests/lifecycle.sh` fails when a formula has a bottle for the runner's
+platform and the install did not pour it.
+
 A version bump drops stale bottle metadata automatically (the generator refuses bottles whose version
 differs from the lock), so users build from source until new bottles are merged.
 
