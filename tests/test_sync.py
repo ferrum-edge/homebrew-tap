@@ -645,7 +645,14 @@ puts JSON.generate(results)
 """
 
 
-@unittest.skipUnless(shutil.which("brew"), "needs Homebrew to load the formula")
+def brew_tests_enabled() -> bool:
+    # TAP_BREW_TESTS=require (scripts/validate-formulae.sh, so CI's Homebrew job cannot skip
+    # these), skip (tests that replace brew with a recorder), or unset: run when brew exists.
+    mode = __import__("os").environ.get("TAP_BREW_TESTS", "")
+    return mode == "require" or (mode != "skip" and shutil.which("brew") is not None)
+
+
+@unittest.skipUnless(brew_tests_enabled(), "needs Homebrew to load the formula")
 class FormulaGuardBehaviourTests(unittest.TestCase):
     """Loads Formula/ferrum-anvil-cli.rb with Homebrew's own loader and runs the guard."""
 

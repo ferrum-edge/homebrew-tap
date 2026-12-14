@@ -32,3 +32,6 @@ brew audit "${audit_args[@]}" --formula "${qualified[@]}"
 
 echo "== brew readall"
 brew readall --aliases --os=all --arch=all "$tap"
+
+echo "== Formula guards under Homebrew's loader"
+TAP_BREW_TESTS="${TAP_BREW_TESTS:-require}" python3 -I -m unittest discover -s tests -k FormulaGuardBehaviour -v
