@@ -10,6 +10,17 @@ class FerrumAnvilCli < Formula
     strategy :github_releases
   end
 {{bottle_block}}
+  # Upstream links the Linux executable against the glibc of its build host and
+  # Homebrew installs it unchanged, so it starts only where the system glibc is
+  # at least the version the release requires (read from the release binary by
+  # scripts/sync-releases.py). Do not pour a bottle on an older host; the source
+  # install below then stops with a clear message instead of linking an `anvil`
+  # that cannot start.
+  pour_bottle? do
+    reason "The bottle needs glibc {{requirements.linux_x86_64.glibc}} or newer."
+    satisfy { !OS.linux? || !self.class.glibc_too_old? }
+  end
+
   on_macos do
     on_arm do
       url "{{artifacts.macos_arm64.url}}"
@@ -39,7 +50,17 @@ class FerrumAnvilCli < Formula
 
   conflicts_with "foundry", because: "both install an `anvil` executable"
 
+  def self.glibc_too_old?
+    glibc = OS::Linux::Glibc.system_version
+    !glibc.null? && glibc < Version.new("{{requirements.linux_x86_64.glibc}}")
+  end
+
   def install
+    if OS.linux? && self.class.glibc_too_old?
+      odie "anvil #{version} needs glibc {{requirements.linux_x86_64.glibc}} or newer, and this system has glibc " \
+           "#{OS::Linux::Glibc.system_version}. See https://github.com/ferrum-edge/homebrew-tap#supported-platforms"
+    end
+
     bin.install "anvil"
     prefix.install "LICENSE", "LICENSE-COMMERCIAL.md"
     doc.install "THIRD_PARTY_LICENSES.md"

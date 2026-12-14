@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from tap_common import (  # noqa: E402
     FORMULA_DIR,
+    GLIBC_FLOOR_RE,
     SHA256_RE,
     TEMPLATE_DIR,
     SyncError,
@@ -98,6 +99,8 @@ def lookup(lock: dict[str, Any], path: str) -> str:
         raise SyncError(f"{lock['formula']}: {path} is not a SHA-256 digest")
     if path.endswith(".url") and not text.startswith("https://"):
         raise SyncError(f"{lock['formula']}: {path} is not an https URL")
+    if path.endswith(".glibc") and not GLIBC_FLOOR_RE.match(text):
+        raise SyncError(f"{lock['formula']}: {path} is not a glibc version")
     if '"' in text or "\\" in text or "#{" in text:
         raise SyncError(f"{lock['formula']}: {path} contains characters unsafe in a Ruby string")
     return text
