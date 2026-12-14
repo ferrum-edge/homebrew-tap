@@ -147,6 +147,26 @@ class Fetcher:
 
         return self.fetch(url, "application/octet-stream", consume)
 
+    def download(self, url: str, dest: Path) -> tuple[str, int]:
+        """Save the body to dest and return its SHA-256 and size.
+
+        Each attempt rewrites dest and restarts the digest, so a retried
+        transfer never leaves bytes from an earlier, broken attempt.
+        """
+
+        def consume(body: Body) -> tuple[str, int]:
+            digest = hashlib.sha256()
+            with dest.open("wb") as out:
+                # Never ask for more than one byte past the cap.
+                while chunk := body.read(min(1 << 20, MAX_ARTIFACT_BYTES + 1 - body.size)):
+                    if body.size > MAX_ARTIFACT_BYTES:
+                        raise SyncError(f"artifact too large: {url}")
+                    digest.update(chunk)
+                    out.write(chunk)
+            return digest.hexdigest(), body.size
+
+        return self.fetch(url, "application/octet-stream", consume)
+
 
 T = TypeVar("T")
 
@@ -184,20 +204,6 @@ class Body:
             if self.size > limit:
                 raise SyncError(too_large)
         return b"".join(parts)
-
-    def download(self, url: str, dest: Path) -> tuple[str, int]:
-        """Save the body to dest and return its SHA-256 and size."""
-        digest = hashlib.sha256()
-        size = 0
-        with self._open(url, accept="application/octet-stream") as response, dest.open("wb") as out:
-            while chunk := response.read(1 << 20):
-                size += len(chunk)
-                if size > MAX_ARTIFACT_BYTES:
-                    raise SyncError(f"artifact too large: {url}")
-                digest.update(chunk)
-                out.write(chunk)
-        return digest.hexdigest(), size
-
 
 class _AllowlistRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: N802 - stdlib signature

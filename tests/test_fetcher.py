@@ -137,6 +137,26 @@ class FetcherRetryTests(unittest.TestCase):
         self.assertEqual((digest, size), (hashlib.sha256(payload).hexdigest(), len(payload)))
         self.assertEqual(server.connections(), 3)
 
+    def test_fetcher_download_rewrites_the_file_on_a_retry(self):
+        # sync-releases saves artifacts through Fetcher.download (glibc floor check).
+        payload = bytes(range(256)) * 4096
+        server = self.serve("short", "drop", "ok", body=payload)
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "artifact"
+            digest, size = self.fetcher.download(server.url, dest)
+            self.assertEqual(dest.read_bytes(), payload)
+        self.assertEqual((digest, size), (hashlib.sha256(payload).hexdigest(), len(payload)))
+        self.assertEqual(server.connections(), 3)
+
+    def test_fetcher_download_refuses_an_oversized_artifact_without_retrying(self):
+        payload = b"x" * 64
+        server = self.serve("ok", body=payload)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(tap_common, "MAX_ARTIFACT_BYTES", 16):
+            with self.assertRaises(tap_common.SyncError) as caught:
+                self.fetcher.download(server.url, Path(tmp) / "artifact")
+        self.assertIn("artifact too large", str(caught.exception))
+        self.assertEqual(server.connections(), 1)
+
     def test_failure_on_every_attempt_is_a_sync_error_not_a_traceback(self):
         server = self.serve("drop", "reset", "short")
         with self.assertRaises(tap_common.SyncError) as caught:
