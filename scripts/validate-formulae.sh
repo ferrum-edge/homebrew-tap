@@ -5,8 +5,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-online=()
-if [[ "${1:-}" == "--online" ]]; then online=(--online); shift; fi
+# Keep arrays that "${x[@]}" expands non-empty: Bash 3.2 (macOS /bin/bash) treats an empty
+# one as unbound under `set -u`.
+audit_args=(--strict)
+if [[ "${1:-}" == "--online" ]]; then audit_args+=(--online); shift; fi
 formulae=("$@")
 if [[ ${#formulae[@]} -eq 0 ]]; then
   for f in Formula/*.rb; do formulae+=("$(basename "$f" .rb)"); done
@@ -26,7 +28,7 @@ echo "== brew style"
 brew style --formula "${qualified[@]}"
 
 echo "== brew audit"
-brew audit --strict "${online[@]}" --formula "${qualified[@]}"
+brew audit "${audit_args[@]}" --formula "${qualified[@]}"
 
 echo "== brew readall"
 brew readall --aliases --os=all --arch=all "$tap"
