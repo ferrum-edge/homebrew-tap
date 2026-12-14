@@ -172,7 +172,10 @@ class Body:
     def read_all(self, limit: int, too_large: str) -> bytes:
         """Read to the end; raise SyncError(too_large) past limit bytes."""
         parts = []
-        while chunk := self.read(min(1 << 20, limit + 1)):
+        # Never ask for more than one byte past the cap, so an oversized body
+        # is refused as soon as that byte arrives, even if the stream breaks
+        # right after it.
+        while chunk := self.read(min(1 << 20, limit + 1 - self.size)):
             parts.append(chunk)
             if self.size > limit:
                 raise SyncError(too_large)

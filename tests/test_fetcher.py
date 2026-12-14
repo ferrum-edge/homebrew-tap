@@ -44,6 +44,8 @@ class Server:
 
     ok: a complete response. drop: close without answering. reset: abort the
     connection with a TCP reset. short: announce more bytes than are sent.
+    chunked-unterminated: send the body as one chunk, then close without the
+    final empty chunk.
     http-404 / http-503: that status with a small body.
     """
 
@@ -69,6 +71,9 @@ class Server:
                         conn.sendall(response("200 OK", self.body[: len(self.body) // 2], length=len(self.body)))
                     elif behaviour == "reset":
                         conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    elif behaviour == "chunked-unterminated":
+                        head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                        conn.sendall(head + b"%x\r\n" % len(self.body) + self.body + b"\r\n")
                     elif behaviour.startswith("http-"):
                         code = behaviour[len("http-"):]
                         conn.sendall(response(f"{code} Status", b"{}"))
@@ -160,6 +165,16 @@ class FetcherRetryTests(unittest.TestCase):
     def test_size_cap_is_not_retried(self):
         server = self.serve("ok", body=b"x" * 64)
         with mock.patch("tap_common.MAX_TEXT_BYTES", 16):
+            with self.assertRaisesRegex(tap_common.SyncError, "too large"):
+                self.fetcher.text(server.url)
+        self.assertEqual(server.connections(), 1)
+
+    def test_size_cap_wins_over_a_broken_stream_just_past_it(self):
+        # One byte over a cap larger than a single read, then the stream breaks.
+        # The cap must be reported, not retried as a dropped connection.
+        cap = (1 << 20) + 5
+        server = self.serve("chunked-unterminated", body=b"x" * (cap + 1))
+        with mock.patch("tap_common.MAX_TEXT_BYTES", cap):
             with self.assertRaisesRegex(tap_common.SyncError, "too large"):
                 self.fetcher.text(server.url)
         self.assertEqual(server.connections(), 1)
