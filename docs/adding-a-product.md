@@ -11,7 +11,11 @@ empty or placeholder formulae.
    - `github-binary`: `platforms` maps `macos_arm64`, `macos_x86_64`, `linux_arm64`,
      `linux_x86_64` to `asset` (may use `{version}`) and `checksum` (`sidecar` or `manifest`).
      Optional `files` (paths fetched at the tag's commit), `release_evidence`, `attestations`
-     (`optional` or `required`).
+     (`optional` or `required`). Set `"glibc_floor": true` on a Linux platform whose executables
+     link the system glibc: the sync then downloads that artifact, reads the newest `GLIBC_x.y`
+     version its ELF files require (weak references excepted) and records it in the lock as
+     `requirements.<platform>.glibc`, for the template to render into a check that refuses older
+     hosts (see `scripts/templates/ferrum-anvil-cli.rb.tmpl`).
    - `github-source`: tag archive, compiled by the formula.
    - `pypi-sdist`: `pypi_project`, `release_checksum`, and pinned `python_resources`.
 3. **Write the template** `scripts/templates/<formula>.rb.tmpl`. Start with
