@@ -19,7 +19,7 @@ Formula/<formula>.rb  ──►  brew install ferrum-edge/tap/<formula>
 | Path | Role |
 |---|---|
 | `manifests/products.json` | Which repositories, tag patterns, assets and checksum sources each formula uses. Edited by hand. |
-| `manifests/releases/<formula>.json` | The lock: exact version, tag, tag commit, artifact URLs, SHA-256 digests, sizes, evidence and bottles. Written only by scripts. |
+| `manifests/releases/<formula>.json` | The lock: exact version, tag, tag commit, artifact URLs, SHA-256 digests, sizes, evidence, the minimum glibc of Linux executables and bottles. Written only by scripts. |
 | `scripts/templates/<formula>.rb.tmpl` | The formula's Ruby, with `{{placeholders}}` for locked values. Edited by hand. |
 | `Formula/<formula>.rb` | Rendered output. Never edited by hand; CI fails if it differs from a fresh rendering. |
 
@@ -57,7 +57,8 @@ generator renders from the lock. Existing upstream archives are never renamed in
    (`sync-releases.py --verify`). A pull request may not lower any formula's version
    (`scripts/check-no-regression.py`).
 
-When the tap's own checks change what a lock records (for example new evidence fields),
+When the tap's own checks change what a lock records (for example new evidence fields or the
+minimum glibc that `glibc_floor` reads from a Linux executable),
 `sync-releases.py --relock --product X` re-resolves the locked release, refuses if its tag, commit
 or any digest moved, and rewrites only the derived metadata. Locks are never edited by hand.
 8. Homebrew checks the same SHA-256 at install time.

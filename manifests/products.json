@@ -70,7 +70,8 @@
             "type": "manifest",
             "asset": "SHA256SUMS"
           },
-          "evidence_target": "x86_64-unknown-linux-gnu"
+          "evidence_target": "x86_64-unknown-linux-gnu",
+          "glibc_floor": true
         }
       },
       "release_evidence": {
