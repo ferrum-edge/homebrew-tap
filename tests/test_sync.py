@@ -13,9 +13,11 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -756,6 +758,65 @@ class FormulaGuardBehaviourTests(unittest.TestCase):
             with self.subTest(glibc=label):
                 self.assertTrue(results[label]["pour"])
                 self.assertEqual(results[label]["install"], "ran")
+
+
+class DesktopCaveatTests(unittest.TestCase):
+    """#12: the Finder shortcut commands in the Anvil Desktop caveat work in a fresh home."""
+
+    def caveat_commands(self) -> list[str]:
+        text = (ROOT / "Formula" / "ferrum-anvil-desktop.rb").read_text()
+        intro = "create a link once"
+        self.assertIn(intro, text)
+        # The prose ends with a colon; the indented commands follow, up to a blank line.
+        block = text.split(intro, 1)[1].split("\n\n", 1)[0].splitlines()
+        start = next(i for i, line in enumerate(block) if line.rstrip().endswith(":")) + 1
+        commands = [line.strip() for line in block[start:] if line.strip()]
+        self.assertTrue(commands)
+        return commands
+
+    def run_caveat(self, home: Path, opt: Path) -> subprocess.CompletedProcess:
+        script = "\n".join(cmd.replace("#{opt_prefix}", str(opt)) for cmd in self.caveat_commands())
+        env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
+        return subprocess.run(["/bin/sh", "-eu", "-c", script], env=env, capture_output=True, text=True, check=False)
+
+    def test_link_is_created_in_a_home_without_applications_and_rerunning_keeps_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, opt = Path(tmp) / "home with space", Path(tmp) / "opt" / "ferrum-anvil-desktop"
+            home.mkdir()
+            (opt / "Ferrum Anvil.app").mkdir(parents=True)
+            link = home / "Applications" / "Ferrum Anvil.app"
+            for attempt in ("first", "second"):
+                result = self.run_caveat(home, opt)
+                self.assertEqual(result.returncode, 0, f"{attempt} run: {result.stderr}")
+                self.assertTrue(link.is_symlink(), f"{attempt} run")
+                self.assertEqual(os.readlink(link), str(opt / "Ferrum Anvil.app"))
+            self.assertEqual(sorted(p.name for p in link.parent.iterdir()), ["Ferrum Anvil.app"])
+            self.assertEqual(list((opt / "Ferrum Anvil.app").iterdir()), [], "no link was created inside the app")
+
+    def test_a_stale_link_is_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, opt = Path(tmp) / "home", Path(tmp) / "opt"
+            (home / "Applications").mkdir(parents=True)
+            (opt / "Ferrum Anvil.app").mkdir(parents=True)
+            old = Path(tmp) / "old" / "Ferrum Anvil.app"
+            old.mkdir(parents=True)
+            link = home / "Applications" / "Ferrum Anvil.app"
+            link.symlink_to(old)
+            result = self.run_caveat(home, opt)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(os.readlink(link), str(opt / "Ferrum Anvil.app"))
+            self.assertEqual(list(old.iterdir()), [], "no link was created inside the old app")
+
+    def test_an_app_bundle_already_in_applications_is_left_alone(self):
+        # A copy dragged in from the DMG must not gain a link inside it.
+        with tempfile.TemporaryDirectory() as tmp:
+            home, opt = Path(tmp) / "home", Path(tmp) / "opt"
+            bundle = home / "Applications" / "Ferrum Anvil.app"
+            (bundle / "Contents").mkdir(parents=True)
+            (opt / "Ferrum Anvil.app").mkdir(parents=True)
+            self.run_caveat(home, opt)
+            self.assertFalse(bundle.is_symlink())
+            self.assertEqual(sorted(p.name for p in bundle.iterdir()), ["Contents"])
 
 
 class RecordBottleTests(unittest.TestCase):
