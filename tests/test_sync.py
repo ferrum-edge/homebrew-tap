@@ -22,6 +22,7 @@ import tempfile
 import unittest
 import urllib.error
 import urllib.request
+import urllib.response
 from pathlib import Path
 from unittest import mock
 
@@ -797,7 +798,11 @@ class OfflineOpener:
             if url.startswith(prefix):
                 if isinstance(answer, int):
                     raise urllib.error.HTTPError(url, answer, {404: "Not Found", 410: "Gone"}[answer], {}, io.BytesIO(b""))
-                return io.BytesIO(json.dumps(answer).encode())
+                body = json.dumps(answer).encode()
+                # Like a real response: Fetcher reads Content-Length from its headers.
+                return urllib.response.addinfourl(
+                    io.BytesIO(body), {"Content-Length": str(len(body))}, url, 200
+                )
         raise AssertionError(f"unrouted fetch {url}")
 
 
