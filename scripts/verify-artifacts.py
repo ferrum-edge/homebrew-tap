@@ -8,7 +8,10 @@ attestations with `gh attestation verify` wherever the lock records one, and
 checks source archives, license files and Python resources the same way.
 
 It never executes what it downloads, so it is safe to run in any job.
-Exit 0 when everything matches, 1 otherwise.
+Exit 0 when everything matches, 1 otherwise. Every --product name must be in
+the catalog (exit 2 before any download otherwise), and each named product
+must have a lock with something to verify for the selected platforms. Without
+--product, a catalog entry that has no lock yet is skipped.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from tap_common import PLATFORMS, Fetcher, SyncError, load_lock, load_products  # noqa: E402
+from tap_common import PLATFORMS, PRODUCT_ERRORS, Fetcher, SyncError, failure_message, load_lock, load_products  # noqa: E402
 
 
 def entries(lock: dict, platforms: set[str]):
@@ -43,13 +46,16 @@ def entries(lock: dict, platforms: set[str]):
 
 
 def download(fetcher: Fetcher, url: str, dest: Path) -> tuple[str, int]:
-    digest, size = hashlib.sha256(), 0
-    with fetcher._open(url, accept="application/octet-stream") as response, dest.open("wb") as out:
-        while chunk := response.read(1 << 20):
-            digest.update(chunk)
-            size += len(chunk)
-            out.write(chunk)
-    return digest.hexdigest(), size
+    def consume(body) -> tuple[str, int]:
+        # Each attempt starts the file and the digest again.
+        digest = hashlib.sha256()
+        with dest.open("wb") as out:
+            while chunk := body.read(1 << 20):
+                digest.update(chunk)
+                out.write(chunk)
+        return digest.hexdigest(), body.size
+
+    return fetcher.fetch(url, "application/octet-stream", consume)
 
 
 def verify_attestation(path: Path, repository: str, tag: str, commit: str, signer_workflow: str | None = None) -> None:
@@ -78,15 +84,29 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     products = load_products()
+    # Names given with --product must exist, and each must end up checked;
+    # without --product, a catalog entry that has no lock yet is skipped.
+    requested = list(dict.fromkeys(args.product or []))
+    unknown = [name for name in requested if name not in products]
+    if unknown:
+        parser.error(f"unknown product(s): {', '.join(unknown)}")
     platforms = set(args.platform or PLATFORMS)
     fetcher = Fetcher()
     failed = False
-    for formula in args.product or sorted(products):
+    for formula in requested or sorted(products):
         lock = load_lock(formula)
         if lock is None:
-            print(f"{formula}: no lock, skipped")
+            if requested:
+                failed = True
+                print(f"{formula}: FAILED: no release lock; run scripts/sync-releases.py --product {formula} first", file=sys.stderr)
+            else:
+                print(f"{formula}: no lock, skipped")
             continue
-        for label, item in entries(lock, platforms):
+        selected = list(entries(lock, platforms))
+        if not selected and requested:
+            failed = True
+            print(f"{formula}: FAILED: the lock lists nothing to verify for the selected platforms", file=sys.stderr)
+        for label, item in selected:
             try:
                 with tempfile.TemporaryDirectory() as tmp:
                     path = Path(tmp) / "artifact"
@@ -100,9 +120,9 @@ def main(argv: list[str] | None = None) -> int:
                             path, lock["repository"], lock["tag"], lock["commit"], products[formula].get("attestation_signer_workflow")
                         )
                 print(f"{formula} {label}: OK {digest}" + (" (attestation verified)" if item.get("attested") else ""))
-            except SyncError as err:
+            except PRODUCT_ERRORS as err:
                 failed = True
-                print(f"{formula} {label}: FAILED: {err}", file=sys.stderr)
+                print(f"{formula} {label}: FAILED: {failure_message(err)}", file=sys.stderr)
     return 1 if failed else 0
 
 

@@ -7,6 +7,7 @@ tests never touch the network.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import importlib.util
@@ -21,7 +22,10 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -39,6 +43,7 @@ def load_script(name: str):
 sync = load_script("sync-releases")
 generate = load_script("generate-formulae")
 record = load_script("record-bottles")
+verify_artifacts = load_script("verify-artifacts")
 
 API = "https://api.github.com"
 COMMIT = "a" * 40
@@ -599,9 +604,10 @@ class GenerateTests(unittest.TestCase):
             "root_url": "https://github.com/ferrum-edge/homebrew-tap/releases/download/ferrum-gitforgeops-1.0.1",
             "rebuild": 0,
             "files": {
-                "x86_64_linux": {"cellar": ":any_skip_relocation", "sha256": "1" * 64},
-                "arm64_tahoe": {"cellar": ":any_skip_relocation", "sha256": "2" * 64},
-                "tahoe": {"cellar": ":any_skip_relocation", "sha256": "3" * 64},
+                # The values `brew bottle --json` writes: plain strings, no leading colon.
+                "x86_64_linux": {"cellar": "any_skip_relocation", "sha256": "1" * 64},
+                "arm64_tahoe": {"cellar": "any_skip_relocation", "sha256": "2" * 64},
+                "tahoe": {"cellar": "any_skip_relocation", "sha256": "3" * 64},
             },
         }
         text = generate.render("ferrum-gitforgeops", lock)
@@ -611,6 +617,74 @@ class GenerateTests(unittest.TestCase):
         lock["bottle"]["version"] = "0.9.0"
         with self.assertRaisesRegex(tap_common.SyncError, "bottle metadata is for"):
             generate.render("ferrum-gitforgeops", lock)
+
+    def test_relocatable_cellars_render_as_symbols_and_paths_as_strings(self):
+        # A string cellar is a literal Cellar path to Homebrew: `cellar: "any_skip_relocation"`
+        # never matches, so every install would build from source instead of pouring (#17).
+        lock = self.lock("ferrum-gitforgeops")
+        root = "https://github.com/ferrum-edge/homebrew-tap/releases/download/ferrum-gitforgeops-1.0.1"
+        cases = {
+            "any_skip_relocation": "cellar: :any_skip_relocation,",
+            "any": "cellar: :any,",
+            ":any_skip_relocation": "cellar: :any_skip_relocation,",  # older lock spelling
+            "/home/linuxbrew/.linuxbrew/Cellar": 'cellar: "/home/linuxbrew/.linuxbrew/Cellar",',
+        }
+        for cellar, expected in cases.items():
+            lock["bottle"] = {"version": lock["version"], "root_url": root, "rebuild": 0,
+                              "files": {"arm64_tahoe": {"cellar": cellar, "sha256": "2" * 64}}}
+            with self.subTest(cellar=cellar):
+                line = next(l for l in generate.render("ferrum-gitforgeops", lock).splitlines() if "arm64_tahoe:" in l)
+                self.assertIn(expected, line)
+        for bad in (":nope", "any_skip_relocation\"", 'Cellar"; system "id', "relative/Cellar"):
+            lock["bottle"]["files"]["arm64_tahoe"]["cellar"] = bad
+            with self.subTest(cellar=bad), self.assertRaisesRegex(tap_common.SyncError, "unsupported bottle cellar"):
+                generate.render("ferrum-gitforgeops", lock)
+
+    def test_mixed_cellars_keep_tags_and_digests_in_columns(self):
+        lock = self.lock("ferrum-gitforgeops")
+        lock["bottle"] = {
+            "version": lock["version"],
+            "root_url": f"https://github.com/ferrum-edge/homebrew-tap/releases/download/ferrum-gitforgeops-{lock['version']}",
+            "rebuild": 0,
+            "files": {
+                "arm64_tahoe": {"cellar": "any_skip_relocation", "sha256": "2" * 64},
+                "x86_64_linux": {"cellar": "any", "sha256": "1" * 64},
+                "arm64_linux": {"cellar": "/home/linuxbrew/.linuxbrew/Cellar", "sha256": "3" * 64},
+            },
+        }
+        text = generate.render("ferrum-gitforgeops", lock)
+        lines = [line for line in text.splitlines() if line.startswith("    sha256 cellar:")]
+        self.assertEqual(len(lines), 3)
+        tag_columns = {line.index(tag + ":") for line, tag in zip(lines, ("arm64_tahoe", "arm64_linux", "x86_64_linux"))}
+        digest_columns = {line.index('"' + digit * 64) for line, digit in zip(lines, "231")}
+        self.assertEqual(len(tag_columns), 1, lines)
+        self.assertEqual(len(digest_columns), 1, lines)
+        self.assertTrue(all(line.startswith("    sha256 cellar: ") for line in lines))
+
+    def test_recorded_brew_bottle_json_renders_a_pourable_cellar(self):
+        # End to end over the publish job's two steps, with the JSON shape of `brew bottle --json`
+        # (Homebrew 7: "cellar" => bottle_cellar.to_s at the bottle level, none per tag).
+        lock = self.lock("ferrum-gitforgeops")
+        version = lock["version"]
+        root = f"https://github.com/ferrum-edge/homebrew-tap/releases/download/ferrum-gitforgeops-{version}"
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            data = {"ferrum-edge/tap/ferrum-gitforgeops": {
+                "formula": {"name": "ferrum-gitforgeops", "pkg_version": version},
+                "bottle": {"root_url": root,
+                           "cellar": "any_skip_relocation", "rebuild": 1, "date": "2026-12-14T00:00:00Z",
+                           "tags": {"arm64_linux": {"filename": f"ferrum-gitforgeops-{version}.arm64_linux.bottle.1.tar.gz",
+                                                    "local_filename": f"ferrum-gitforgeops--{version}.arm64_linux.bottle.1.tar.gz",
+                                                    "sha256": "5" * 64}}}}}
+            path = tmp / "bottle.json"
+            path.write_text(json.dumps(data))
+            files, rebuild = record.collect([path], "ferrum-gitforgeops", version)
+            lock["bottle"] = {"version": version, "root_url": root, "rebuild": rebuild, "files": files}
+            text = generate.render("ferrum-gitforgeops", lock)
+            self.assertIn(f'    sha256 cellar: :any_skip_relocation, arm64_linux: "{"5" * 64}"', text)
+            self.assertNotIn('cellar: "any', text)
+        finally:
+            shutil.rmtree(tmp)
 
 
 GUARD_PROBE = r"""
@@ -685,28 +759,6 @@ class FormulaGuardBehaviourTests(unittest.TestCase):
                 self.assertEqual(results[label]["install"], "ran")
 
 
-class RecordBottleTests(unittest.TestCase):
-    def test_collect_rejects_other_formula_and_version(self):
-        tmp = Path(tempfile.mkdtemp())
-        try:
-            data = {"ferrum-edge/tap/ferrum-gitforgeops": {"formula": {"pkg_version": "1.0.1"}, "bottle": {"rebuild": 0, "cellar": ":any_skip_relocation", "tags": {"arm64_tahoe": {"sha256": "4" * 64, "filename": "ferrum-gitforgeops-1.0.1.arm64_tahoe.bottle.tar.gz"}}}}}
-            path = tmp / "b.json"
-            path.write_text(json.dumps(data))
-            files, rebuild = record.collect([path], "ferrum-gitforgeops", "1.0.1")
-            self.assertEqual(files["arm64_tahoe"]["cellar"], ":any_skip_relocation")
-            with self.assertRaisesRegex(tap_common.SyncError, "lock is 2.0.0"):
-                record.collect([path], "ferrum-gitforgeops", "2.0.0")
-            with self.assertRaisesRegex(tap_common.SyncError, "not ferrum-edge"):
-                record.collect([path], "ferrum-edge", "1.0.1")
-            for bad in ("../../x.bottle.tar.gz", "ferrum-gitforgeops--1.0.1.arm64_tahoe.bottle.tar.gz", "other-1.0.1.arm64_tahoe.bottle.tar.gz"):
-                data["ferrum-edge/tap/ferrum-gitforgeops"]["bottle"]["tags"]["arm64_tahoe"]["filename"] = bad
-                path.write_text(json.dumps(data))
-                with self.assertRaisesRegex(tap_common.SyncError, "unexpected download filename"):
-                    record.collect([path], "ferrum-gitforgeops", "1.0.1")
-        finally:
-            shutil.rmtree(tmp)
-
-
 class DesktopCaveatTests(unittest.TestCase):
     """#12: the Finder shortcut commands in the Anvil Desktop caveat work in a fresh home."""
 
@@ -764,6 +816,104 @@ class DesktopCaveatTests(unittest.TestCase):
             self.run_caveat(home, opt)
             self.assertFalse(bundle.is_symlink())
             self.assertEqual(sorted(p.name for p in bundle.iterdir()), ["Contents"])
+
+
+class RecordBottleTests(unittest.TestCase):
+    def test_collect_rejects_other_formula_and_version(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            data = {"ferrum-edge/tap/ferrum-gitforgeops": {"formula": {"pkg_version": "1.0.1"}, "bottle": {"rebuild": 0, "cellar": "any_skip_relocation", "tags": {"arm64_tahoe": {"sha256": "4" * 64, "filename": "ferrum-gitforgeops-1.0.1.arm64_tahoe.bottle.tar.gz"}}}}}
+            path = tmp / "b.json"
+            path.write_text(json.dumps(data))
+            files, rebuild = record.collect([path], "ferrum-gitforgeops", "1.0.1")
+            self.assertEqual(files["arm64_tahoe"]["cellar"], "any_skip_relocation")
+            with self.assertRaisesRegex(tap_common.SyncError, "lock is 2.0.0"):
+                record.collect([path], "ferrum-gitforgeops", "2.0.0")
+            with self.assertRaisesRegex(tap_common.SyncError, "not ferrum-edge"):
+                record.collect([path], "ferrum-edge", "1.0.1")
+            for bad in ("../../x.bottle.tar.gz", "ferrum-gitforgeops--1.0.1.arm64_tahoe.bottle.tar.gz", "other-1.0.1.arm64_tahoe.bottle.tar.gz"):
+                data["ferrum-edge/tap/ferrum-gitforgeops"]["bottle"]["tags"]["arm64_tahoe"]["filename"] = bad
+                path.write_text(json.dumps(data))
+                with self.assertRaisesRegex(tap_common.SyncError, "unexpected download filename"):
+                    record.collect([path], "ferrum-gitforgeops", "1.0.1")
+        finally:
+            shutil.rmtree(tmp)
+
+
+class OfflineOpener:
+    """Stands in for urllib's opener so the real Fetcher runs offline.
+
+    routes maps a URL prefix to a JSON-able body or an HTTP status code;
+    anything unrouted is a test error.
+    """
+
+    def __init__(self, routes: dict):
+        self.routes = routes
+        self.requested: list[str] = []
+
+    def open(self, request, timeout=None):
+        url = request.full_url
+        self.requested.append(url)
+        for prefix, answer in self.routes.items():
+            if url.startswith(prefix):
+                if isinstance(answer, int):
+                    raise urllib.error.HTTPError(url, answer, {404: "Not Found", 410: "Gone"}[answer], {}, io.BytesIO(b""))
+                return io.BytesIO(json.dumps(answer).encode())
+        raise AssertionError(f"unrouted fetch {url}")
+
+
+class BatchFailureTests(unittest.TestCase):
+    """#14: a required resource that answers 404 or 410 fails that product only."""
+
+    def run_cli(self, main, argv, routes):
+        opener = OfflineOpener(routes)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(urllib.request, "build_opener", return_value=opener), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(argv)
+        return code, out.getvalue(), err.getvalue(), opener.requested
+
+    def test_missing_pypi_release_fails_one_product_and_the_batch_finishes(self):
+        migration = tap_common.load_lock("ferrum-migration")
+        edge = tap_common.load_lock("ferrum-edge")
+        newer = f"v{int(migration['version'].split('.')[0]) + 1}.0.0"
+        for status in (404, 410):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                summary = Path(tmp) / "summary.json"
+                routes = {
+                    # A GitHub release whose package is not on PyPI yet.
+                    f"{API}/repos/{migration['repository']}/releases?": [{"tag_name": newer, "id": 1, "html_url": "https://github.com/x"}],
+                    f"{API}/repos/{migration['repository']}/git/ref/tags/": {"object": {"type": "commit", "sha": COMMIT}},
+                    "https://pypi.org/pypi/": status,
+                    f"{API}/repos/{edge['repository']}/releases?": [{"tag_name": edge["tag"]}],
+                }
+                code, out, _, requested = self.run_cli(
+                    sync.main,
+                    ["--check", "--product", "ferrum-migration", "--product", "ferrum-edge", "--summary", str(summary)],
+                    routes,
+                )
+                self.assertEqual(code, 1)
+                self.assertTrue(any(url.startswith(f"{API}/repos/{edge['repository']}/") for url in requested), "Edge was still checked")
+                results = {r["formula"]: r for r in json.loads(summary.read_text())}
+                self.assertEqual(set(results), {"ferrum-migration", "ferrum-edge"})
+                self.assertEqual(results["ferrum-migration"]["status"], "error")
+                self.assertRegex(results["ferrum-migration"]["error"], rf"^https://pypi\.org/pypi/\S+: HTTP {status} ")
+                self.assertEqual(results["ferrum-edge"]["status"], "unchanged")
+                self.assertIn("ferrum-migration: error (https://pypi.org/pypi/", out)
+
+    def test_missing_artifact_fails_that_entry_and_verification_continues(self):
+        lock = tap_common.load_lock("ferrum-migration")
+        entries = [label for label, _ in verify_artifacts.entries(lock, set(tap_common.PLATFORMS))]
+        self.assertGreater(len(entries), 1)
+        for status in (404, 410):
+            with self.subTest(status=status):
+                code, _, err, requested = self.run_cli(
+                    verify_artifacts.main, ["--product", "ferrum-migration"], {"https://": status}
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(len(requested), len(entries), "every entry was tried")
+                for label in entries:
+                    self.assertRegex(err, rf"ferrum-migration {re.escape(label)}: FAILED: https://\S+: HTTP {status} ")
 
 
 if __name__ == "__main__":
