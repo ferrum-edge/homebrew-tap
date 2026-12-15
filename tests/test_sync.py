@@ -7,6 +7,7 @@ tests never touch the network.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import importlib.util
@@ -19,7 +20,10 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -37,6 +41,7 @@ def load_script(name: str):
 sync = load_script("sync-releases")
 generate = load_script("generate-formulae")
 record = load_script("record-bottles")
+verify_artifacts = load_script("verify-artifacts")
 
 API = "https://api.github.com"
 COMMIT = "a" * 40
@@ -772,6 +777,82 @@ class RecordBottleTests(unittest.TestCase):
                     record.collect([path], "ferrum-gitforgeops", "1.0.1")
         finally:
             shutil.rmtree(tmp)
+
+
+class OfflineOpener:
+    """Stands in for urllib's opener so the real Fetcher runs offline.
+
+    routes maps a URL prefix to a JSON-able body or an HTTP status code;
+    anything unrouted is a test error.
+    """
+
+    def __init__(self, routes: dict):
+        self.routes = routes
+        self.requested: list[str] = []
+
+    def open(self, request, timeout=None):
+        url = request.full_url
+        self.requested.append(url)
+        for prefix, answer in self.routes.items():
+            if url.startswith(prefix):
+                if isinstance(answer, int):
+                    raise urllib.error.HTTPError(url, answer, {404: "Not Found", 410: "Gone"}[answer], {}, io.BytesIO(b""))
+                return io.BytesIO(json.dumps(answer).encode())
+        raise AssertionError(f"unrouted fetch {url}")
+
+
+class BatchFailureTests(unittest.TestCase):
+    """#14: a required resource that answers 404 or 410 fails that product only."""
+
+    def run_cli(self, main, argv, routes):
+        opener = OfflineOpener(routes)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(urllib.request, "build_opener", return_value=opener), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(argv)
+        return code, out.getvalue(), err.getvalue(), opener.requested
+
+    def test_missing_pypi_release_fails_one_product_and_the_batch_finishes(self):
+        migration = tap_common.load_lock("ferrum-migration")
+        edge = tap_common.load_lock("ferrum-edge")
+        newer = f"v{int(migration['version'].split('.')[0]) + 1}.0.0"
+        for status in (404, 410):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                summary = Path(tmp) / "summary.json"
+                routes = {
+                    # A GitHub release whose package is not on PyPI yet.
+                    f"{API}/repos/{migration['repository']}/releases?": [{"tag_name": newer, "id": 1, "html_url": "https://github.com/x"}],
+                    f"{API}/repos/{migration['repository']}/git/ref/tags/": {"object": {"type": "commit", "sha": COMMIT}},
+                    "https://pypi.org/pypi/": status,
+                    f"{API}/repos/{edge['repository']}/releases?": [{"tag_name": edge["tag"]}],
+                }
+                code, out, _, requested = self.run_cli(
+                    sync.main,
+                    ["--check", "--product", "ferrum-migration", "--product", "ferrum-edge", "--summary", str(summary)],
+                    routes,
+                )
+                self.assertEqual(code, 1)
+                self.assertTrue(any(url.startswith(f"{API}/repos/{edge['repository']}/") for url in requested), "Edge was still checked")
+                results = {r["formula"]: r for r in json.loads(summary.read_text())}
+                self.assertEqual(set(results), {"ferrum-migration", "ferrum-edge"})
+                self.assertEqual(results["ferrum-migration"]["status"], "error")
+                self.assertRegex(results["ferrum-migration"]["error"], rf"^https://pypi\.org/pypi/\S+: HTTP {status} ")
+                self.assertEqual(results["ferrum-edge"]["status"], "unchanged")
+                self.assertIn("ferrum-migration: error (https://pypi.org/pypi/", out)
+
+    def test_missing_artifact_fails_that_entry_and_verification_continues(self):
+        lock = tap_common.load_lock("ferrum-migration")
+        entries = [label for label, _ in verify_artifacts.entries(lock, set(tap_common.PLATFORMS))]
+        self.assertGreater(len(entries), 1)
+        for status in (404, 410):
+            with self.subTest(status=status):
+                code, _, err, requested = self.run_cli(
+                    verify_artifacts.main, ["--product", "ferrum-migration"], {"https://": status}
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(len(requested), len(entries), "every entry was tried")
+                for label in entries:
+                    self.assertRegex(err, rf"ferrum-migration {re.escape(label)}: FAILED: https://\S+: HTTP {status} ")
 
 
 if __name__ == "__main__":

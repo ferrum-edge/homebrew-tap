@@ -39,9 +39,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from tap_common import (  # noqa: E402
     PLATFORMS,
+    PRODUCT_ERRORS,
     Fetcher,
     SyncError,
     dump_json,
+    failure_message,
     glibc_floor,
     load_lock,
     load_products,
@@ -490,9 +492,9 @@ def main(argv: list[str] | None = None) -> int:
             result = sync_product(
                 fetcher, formula, products[formula], verify=args.verify, write=not (args.check or args.verify), relock=args.relock
             )
-        except SyncError as err:
+        except PRODUCT_ERRORS as err:
             failed = True
-            result = {"formula": formula, "status": "error", "error": str(err)}
+            result = {"formula": formula, "status": "error", "error": failure_message(err)}
         result.pop("lock", None)
         results.append(result)
         print(f"{formula}: {result['status']}" + (f" {result.get('from')} -> {result.get('to')}" if result["status"] == "updated" else "") + (f" ({result['error']})" if "error" in result else ""))

@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from tap_common import PLATFORMS, Fetcher, SyncError, load_lock, load_products  # noqa: E402
+from tap_common import PLATFORMS, PRODUCT_ERRORS, Fetcher, SyncError, failure_message, load_lock, load_products  # noqa: E402
 
 
 def entries(lock: dict, platforms: set[str]):
@@ -117,9 +117,9 @@ def main(argv: list[str] | None = None) -> int:
                             path, lock["repository"], lock["tag"], lock["commit"], products[formula].get("attestation_signer_workflow")
                         )
                 print(f"{formula} {label}: OK {digest}" + (" (attestation verified)" if item.get("attested") else ""))
-            except SyncError as err:
+            except PRODUCT_ERRORS as err:
                 failed = True
-                print(f"{formula} {label}: FAILED: {err}", file=sys.stderr)
+                print(f"{formula} {label}: FAILED: {failure_message(err)}", file=sys.stderr)
     return 1 if failed else 0
 
 
