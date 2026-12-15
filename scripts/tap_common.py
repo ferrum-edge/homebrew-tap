@@ -8,6 +8,7 @@ developer machine without installing anything. Network access goes through
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -18,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 ROOT = Path(__file__).resolve().parent.parent
 PRODUCTS_PATH = ROOT / "manifests" / "products.json"
@@ -100,7 +101,16 @@ class Fetcher:
         self.token = token if token is not None else os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
         self.retries = retries
 
-    def _open(self, url: str, accept: str | None = None):
+    def fetch(self, url: str, accept: str | None, consume: Callable[["Body"], T]) -> T:
+        """Open url and return consume(body), retrying transport failures.
+
+        The body is read inside the retry, so a connection that is reset or
+        closed before the status line, or part way through the body, is retried
+        like a timeout. HTTP 404 and 410 propagate as HTTPError (json_or_none
+        relies on it); other HTTP errors are retried. A SyncError raised by
+        consume (a size cap, say) is not retried. Once the attempts run out the
+        last failure is raised as a SyncError, which every caller handles.
+        """
         check_url(url)
         headers = {"User-Agent": USER_AGENT}
         if accept:
@@ -112,22 +122,23 @@ class Fetcher:
         for attempt in range(self.retries):
             try:
                 request = urllib.request.Request(url, headers=headers)
-                response = urllib.request.build_opener(_AllowlistRedirect()).open(request, timeout=60)
-                return response
+                with urllib.request.build_opener(_AllowlistRedirect()).open(request, timeout=60) as response:
+                    return consume(Body(response))
             except urllib.error.HTTPError as err:
                 if err.code in (404, 410):
                     raise
+                err.close()
                 last = err
-            except (urllib.error.URLError, TimeoutError) as err:
+            except (OSError, http.client.HTTPException) as err:
+                # URLError and TimeoutError are OSErrors, and so are the
+                # connection resets and RemoteDisconnected that getresponse()
+                # raises without wrapping them in URLError.
                 last = err
             time.sleep(2**attempt)
         raise SyncError(f"could not fetch {url}: {last}")
 
     def json(self, url: str) -> Any:
-        with self._open(url, accept="application/vnd.github+json") as response:
-            body = response.read(MAX_JSON_BYTES + 1)
-        if len(body) > MAX_JSON_BYTES:
-            raise SyncError(f"response too large: {url}")
+        body = self.fetch(url, "application/vnd.github+json", lambda b: b.read_all(MAX_JSON_BYTES, f"response too large: {url}"))
         return json.loads(body)
 
     def json_or_none(self, url: str) -> Any:
@@ -139,37 +150,75 @@ class Fetcher:
             raise SyncError(f"{url}: HTTP {err.code}") from err
 
     def text(self, url: str) -> str:
-        with self._open(url, accept="application/octet-stream") as response:
-            body = response.read(MAX_TEXT_BYTES + 1)
-        if len(body) > MAX_TEXT_BYTES:
-            raise SyncError(f"checksum or evidence file too large: {url}")
+        body = self.fetch(url, "application/octet-stream", lambda b: b.read_all(MAX_TEXT_BYTES, f"checksum or evidence file too large: {url}"))
         return body.decode("utf-8")
 
     def sha256(self, url: str) -> tuple[str, int]:
-        digest = hashlib.sha256()
-        size = 0
-        with self._open(url, accept="application/octet-stream") as response:
-            while True:
-                chunk = response.read(1 << 20)
-                if not chunk:
-                    break
+        def consume(body: Body) -> tuple[str, int]:
+            digest = hashlib.sha256()
+            while chunk := body.read(1 << 20):
                 digest.update(chunk)
-                size += len(chunk)
-        return digest.hexdigest(), size
+            return digest.hexdigest(), body.size
+
+        return self.fetch(url, "application/octet-stream", consume)
 
     def download(self, url: str, dest: Path) -> tuple[str, int]:
-        """Save the body to dest and return its SHA-256 and size."""
-        digest = hashlib.sha256()
-        size = 0
-        with self._open(url, accept="application/octet-stream") as response, dest.open("wb") as out:
-            while chunk := response.read(1 << 20):
-                size += len(chunk)
-                if size > MAX_ARTIFACT_BYTES:
-                    raise SyncError(f"artifact too large: {url}")
-                digest.update(chunk)
-                out.write(chunk)
-        return digest.hexdigest(), size
+        """Save the body to dest and return its SHA-256 and size.
 
+        Each attempt rewrites dest and restarts the digest, so a retried
+        transfer never leaves bytes from an earlier, broken attempt.
+        """
+
+        def consume(body: Body) -> tuple[str, int]:
+            digest = hashlib.sha256()
+            with dest.open("wb") as out:
+                # Never ask for more than one byte past the cap.
+                while chunk := body.read(min(1 << 20, MAX_ARTIFACT_BYTES + 1 - body.size)):
+                    if body.size > MAX_ARTIFACT_BYTES:
+                        raise SyncError(f"artifact too large: {url}")
+                    digest.update(chunk)
+                    out.write(chunk)
+            return digest.hexdigest(), body.size
+
+        return self.fetch(url, "application/octet-stream", consume)
+
+
+T = TypeVar("T")
+
+
+class Body:
+    """A response body that notices when the connection ends too early.
+
+    HTTPResponse.read(n) returns short data, without raising, when the server
+    closes the connection before the Content-Length it announced. Reaching the
+    end of the stream short of that length raises ConnectionError here, so
+    Fetcher.fetch retries it instead of handing on a truncated body.
+    """
+
+    def __init__(self, response: Any) -> None:
+        self._response = response
+        self.size = 0
+        length = (response.headers.get("Content-Length") or "").strip()
+        self.length = int(length) if length.isdigit() else None
+
+    def read(self, amount: int) -> bytes:
+        chunk = self._response.read(amount)
+        self.size += len(chunk)
+        if not chunk and self.length is not None and self.size < self.length:
+            raise ConnectionError(f"connection closed after {self.size} of {self.length} bytes")
+        return chunk
+
+    def read_all(self, limit: int, too_large: str) -> bytes:
+        """Read to the end; raise SyncError(too_large) past limit bytes."""
+        parts = []
+        # Never ask for more than one byte past the cap, so an oversized body
+        # is refused as soon as that byte arrives, even if the stream breaks
+        # right after it.
+        while chunk := self.read(min(1 << 20, limit + 1 - self.size)):
+            parts.append(chunk)
+            if self.size > limit:
+                raise SyncError(too_large)
+        return b"".join(parts)
 
 class _AllowlistRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: N802 - stdlib signature
