@@ -3,8 +3,8 @@
 class FerrumGitforgeops < Formula
   desc "GitOps CLI that manages Ferrum Edge gateway configuration through pull requests"
   homepage "https://ferrumedge.com/gitops.html"
-  url "https://github.com/ferrum-edge/ferrum-edge-git-forge-ops/archive/refs/tags/v1.1.0.tar.gz"
-  sha256 "e94250b3992b999e125f90d7026654422b508e411706d6a8c5081135af36d592"
+  url "https://github.com/ferrum-edge/ferrum-edge-git-forge-ops/archive/refs/tags/v1.2.0.tar.gz"
+  sha256 "8335f4ab92391e01b28e450d9ae28043ebc744b2dd1c815b5e13f90614154c87"
   license "PolyForm-Noncommercial-1.0.0"
 
   livecheck do
