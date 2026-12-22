@@ -31,6 +31,8 @@ explicitly assigns that operation.
 
 ## Reconstruct the task
 
+- Do not assume that project instructions were loaded for you: the launcher keeps the worktree's
+  own CLI configuration out of this session. Open the files named in the next item yourself.
 - Read `AGENTS.md`, `CONTRIBUTING.md`, `README.md`, `docs/architecture.md`, and the
   documentation that governs the surface being changed (`docs/adding-a-product.md`,
   `docs/release-automation.md`, `docs/macos-security.md`, `docs/troubleshooting.md`), plus any
