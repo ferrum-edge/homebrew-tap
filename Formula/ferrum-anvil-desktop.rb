@@ -3,8 +3,8 @@
 class FerrumAnvilDesktop < Formula
   desc "Local-first API and network testing desktop app for Ferrum Edge"
   homepage "https://ferrumedge.com/anvil.html"
-  url "https://github.com/ferrum-edge/ferrum-anvil/archive/refs/tags/anvil-v1.1.0.tar.gz"
-  sha256 "000171509b8f3dc84b8fc57c1b6f2da62cb3c1468546b9e60a28f831902118cf"
+  url "https://github.com/ferrum-edge/ferrum-anvil/archive/refs/tags/anvil-v1.2.0.tar.gz"
+  sha256 "cae348f8198e8f699fd303e4abb4be95891d7a012a8c6c2d7e1a4c636db05095"
   license "PolyForm-Noncommercial-1.0.0"
 
   livecheck do
@@ -21,6 +21,21 @@ class FerrumAnvilDesktop < Formula
   depends_on arch: :arm64
   depends_on :macos
 
+  # The Tauri command-line tool that builds the app, instead of the release's own
+  # 2.13.1. Every build puts a file watch on Cargo.toml. Homebrew's build sandbox
+  # refuses it; Tauri CLI 2.12 carries on without the watch, 2.13 stops with "Failed
+  # to start watching". The app is compiled from the release's Cargo.lock either way.
+  # The same two packages, with these hashes, are in anvil-v1.1.0's package-lock.json.
+  resource "tauri-cli" do
+    url "https://registry.npmjs.org/@tauri-apps/cli/-/cli-2.12.6.tgz"
+    sha256 "6c05c2bdd33e9c628202031674a6a92914b566d11dd5e374b1408fccdd9ae3fb"
+  end
+
+  resource "tauri-cli-darwin-arm64" do
+    url "https://registry.npmjs.org/@tauri-apps/cli-darwin-arm64/-/cli-darwin-arm64-2.12.6.tgz"
+    sha256 "e8ba57da8314f36640d8c44b2378cdd1794dd9f4fb363b484382b96d36e621b0"
+  end
+
   def install
     # Tells builds that support it that Homebrew owns upgrades for this copy,
     # so the in-app updater never replaces package-manager-owned files.
@@ -29,6 +44,11 @@ class FerrumAnvilDesktop < Formula
     ENV.delete("APPLE_SIGNING_IDENTITY")
     ENV.delete("APPLE_CERTIFICATE")
     ENV.delete("TAURI_SIGNING_PRIVATE_KEY")
+
+    # Laid out like node_modules: the first package loads the second by name.
+    tauri_cli = buildpath/"homebrew-tauri-cli/node_modules/@tauri-apps"
+    resource("tauri-cli").stage { (tauri_cli/"cli").install Dir["*"] }
+    resource("tauri-cli-darwin-arm64").stage { (tauri_cli/"cli-darwin-arm64").install Dir["*"] }
 
     cd "apps/desktop" do
       # Exact versions and integrity hashes from the release's package-lock.json.
@@ -42,7 +62,7 @@ class FerrumAnvilDesktop < Formula
       # the app can only check for updates and point elsewhere; it can never
       # download and replace its own files.
       (buildpath/"homebrew-tauri.conf.json").write({ plugins: { updater: { pubkey: "" } } }.to_json)
-      system "npx", "--no-install", "tauri", "build", "--bundles", "app", "--ci",
+      system "node", tauri_cli/"cli/tauri.js", "build", "--bundles", "app", "--ci",
              "--config", buildpath/"homebrew-tauri.conf.json", "--", "--locked"
     end
 

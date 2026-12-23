@@ -32,6 +32,9 @@ This tap never removes quarantine attributes, never calls `xattr -d`, `spctl --m
 `package-lock.json` (with `--ignore-scripts`), builds the production frontend and the release Tauri
 `.app` with the release's `Cargo.lock` (`--locked`), applies a local ad-hoc signature, verifies it,
 and installs `Ferrum Anvil.app` into the formula's prefix with a `ferrum-anvil-desktop` launcher.
+The Tauri command-line tool is not the release's own: the formula pins version 2.12.6 (two npm
+packages, SHA-256 each), because 2.13 stops when Homebrew's build sandbox refuses its file watch on
+`Cargo.toml`. Go back to the release's version once a Tauri release builds in the sandbox again.
 
 Measured on this tap's reference machine (Apple Silicon, 18 cores, macOS 27.2.1) with the formula's
 exact build steps, run outside Homebrew because that machine's Command Line Tools were too old for
