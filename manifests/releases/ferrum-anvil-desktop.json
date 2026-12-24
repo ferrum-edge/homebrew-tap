@@ -22,6 +22,22 @@
     "url": "https://github.com/ferrum-edge/ferrum-anvil/releases/tag/anvil-v1.2.0"
   },
   "repository": "ferrum-edge/ferrum-anvil",
+  "resources": [
+    {
+      "name": "tauri-cli",
+      "sha256": "6c05c2bdd33e9c628202031674a6a92914b566d11dd5e374b1408fccdd9ae3fb",
+      "size": 102840,
+      "url": "https://registry.npmjs.org/@tauri-apps/cli/-/cli-2.12.6.tgz",
+      "version": "2.12.6"
+    },
+    {
+      "name": "tauri-cli-darwin-arm64",
+      "sha256": "e8ba57da8314f36640d8c44b2378cdd1794dd9f4fb363b484382b96d36e621b0",
+      "size": 8219775,
+      "url": "https://registry.npmjs.org/@tauri-apps/cli-darwin-arm64/-/cli-darwin-arm64-2.12.6.tgz",
+      "version": "2.12.6"
+    }
+  ],
   "source": {
     "sha256": "cae348f8198e8f699fd303e4abb4be95891d7a012a8c6c2d7e1a4c636db05095",
     "size": 9661906,

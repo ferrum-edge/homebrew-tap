@@ -25,16 +25,7 @@ class FerrumAnvilDesktop < Formula
   # refuses it; Tauri CLI 2.12 carries on without the watch, 2.13 stops with "Failed
   # to start watching". The app is compiled from the release's Cargo.lock either way.
   # The same two packages, with these hashes, are in anvil-v1.1.0's package-lock.json.
-  resource "tauri-cli" do
-    url "https://registry.npmjs.org/@tauri-apps/cli/-/cli-2.12.6.tgz"
-    sha256 "6c05c2bdd33e9c628202031674a6a92914b566d11dd5e374b1408fccdd9ae3fb"
-  end
-
-  resource "tauri-cli-darwin-arm64" do
-    url "https://registry.npmjs.org/@tauri-apps/cli-darwin-arm64/-/cli-darwin-arm64-2.12.6.tgz"
-    sha256 "e8ba57da8314f36640d8c44b2378cdd1794dd9f4fb363b484382b96d36e621b0"
-  end
-
+{{resource_blocks}}
   def install
     # Tells builds that support it that Homebrew owns upgrades for this copy,
     # so the in-app updater never replaces package-manager-owned files.

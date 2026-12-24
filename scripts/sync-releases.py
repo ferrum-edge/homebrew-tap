@@ -315,12 +315,29 @@ def resolve_github_source(fetcher: Fetcher, product: dict, release: dict, versio
     if tag_commit(fetcher, product["repository"], tag) != commit:
         raise SyncError(f"{product['repository']}@{tag}: tag moved while the source archive was being hashed")
     result: dict[str, Any] = {"source": {"url": url, "sha256": digest, "size": size}}
+    if "npm_resources" in product:
+        result["resources"] = [npm_resource(fetcher, res) for res in product["npm_resources"]]
     if "release_evidence" in product:
         # Source builds still require that upstream's own release checks
         # passed for the targets the formula builds.
         targets = product["release_evidence"].get("targets", [])
         result["evidence"] = load_evidence(fetcher, product, release, version, commit, targets)
     return result
+
+
+def npm_resource(fetcher: Fetcher, res: dict) -> dict:
+    """Lock an npm package the formula downloads as a resource.
+
+    npm publishes no SHA-256, so the catalog pins the digest next to the
+    version, and the bytes the registry serves must match it.
+    """
+    package, version = res["npm_package"], res["version"]
+    url = f"https://registry.npmjs.org/{package}/-/{package.rsplit('/', 1)[-1]}-{version}.tgz"
+    pinned = require_sha256(res["sha256"], f"npm {package} {version}")
+    digest, size = fetcher.sha256(url)
+    if digest != pinned:
+        raise SyncError(f"npm {package} {version}: downloaded digest {digest} != pinned {pinned}")
+    return {"name": res["name"], "version": version, "url": url, "sha256": digest, "size": size}
 
 
 def pypi_sdist(fetcher: Fetcher, project: str, version: str) -> dict:
@@ -399,9 +416,9 @@ def verify_locked(fetcher: Fetcher, formula: str, product: dict, *, relock: bool
     pending upstream update cannot mask a problem with what users install today.
 
     With relock=True, the immutable fields (tag, commit, artifact and file
-    digests) must still match, and the lock is rewritten with freshly derived
-    metadata such as release evidence and the glibc floor. Used when the tap's
-    own checks change.
+    digests) that the lock has must still match, and the lock is rewritten with
+    freshly derived metadata such as release evidence and the glibc floor, and
+    with fields it did not record before. Used when the tap's own checks change.
     """
     current = load_lock(formula)
     if current is None:
@@ -418,6 +435,8 @@ def verify_locked(fetcher: Fetcher, formula: str, product: dict, *, relock: bool
     release["_repository"] = repository
     resolved = resolve(fetcher, formula, product, release, current["version"])
     for field in IMMUTABLE_FIELDS + (() if relock else DERIVED_FIELDS):
+        if relock and field not in current:
+            continue
         if current.get(field) != resolved.get(field):
             raise SyncError(f"{formula} {current['version']}: upstream {field} changed after the tap locked it")
     status = {"formula": formula, "from": current["version"], "to": current["version"], "status": "verified"}
