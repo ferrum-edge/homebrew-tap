@@ -16,7 +16,7 @@ class FerrumMigration < Formula
   # Upstream supports and tests Python 3.11 to 3.13.
   depends_on "python@3.13"
 
-{{python_resources}}
+{{resource_blocks}}
   def install
     # A private virtualenv that sees no other site-packages. Build isolation is
     # off so pip never fetches an unpinned build backend at install time: the

@@ -338,6 +338,40 @@ class SyncTests(TempLockDir):
         steady = FakeFetcher({url: archive, ref: {"object": {"type": "commit", "sha": COMMIT}}})
         self.assertEqual(sync.resolve_github_source(steady, product, {"tag_name": tag}, "1.0.1", COMMIT)["source"]["sha256"], sha(archive))
 
+    def test_npm_resources_are_locked_with_their_pinned_digest(self):
+        tag, archive, package = "anvil-v1.2.0", b"source archive", b"npm package"
+        product = {
+            "kind": "github-source",
+            "repository": "ferrum-edge/ferrum-anvil",
+            "npm_resources": [{"name": "tool", "npm_package": "@scope/tool", "version": "2.1.0", "sha256": sha(package)}],
+        }
+        url = "https://registry.npmjs.org/@scope/tool/-/tool-2.1.0.tgz"
+        routes = {
+            f"https://github.com/{product['repository']}/archive/refs/tags/{tag}.tar.gz": archive,
+            f"{API}/repos/{product['repository']}/git/ref/tags/{tag}": {"object": {"type": "commit", "sha": COMMIT}},
+            url: package,
+        }
+        resolved = sync.resolve_github_source(FakeFetcher(routes), product, {"tag_name": tag}, "1.2.0", COMMIT)
+        self.assertEqual(
+            resolved["resources"], [{"name": "tool", "version": "2.1.0", "url": url, "sha256": sha(package), "size": len(package)}]
+        )
+        routes[url] = b"other bytes"
+        with self.assertRaisesRegex(tap_common.SyncError, "npm @scope/tool 2.1.0: downloaded digest"):
+            sync.resolve_github_source(FakeFetcher(routes), product, {"tag_name": tag}, "1.2.0", COMMIT)
+
+    def test_relock_records_a_new_field_and_verify_requires_it(self):
+        self.run_sync(edge_routes([edge_release("1.2.0")]))
+        product = self.products["ferrum-edge"]
+        lock = tap_common.load_lock("ferrum-edge")
+        expected = lock.pop("artifacts")
+        tap_common.write_lock("ferrum-edge", lock)
+        routes = edge_routes([edge_release("1.2.0")])
+        with self.assertRaisesRegex(tap_common.SyncError, "upstream artifacts changed"):
+            sync.sync_product(FakeFetcher(routes), "ferrum-edge", product, verify=True, write=False)
+        result = sync.sync_product(FakeFetcher(routes), "ferrum-edge", product, verify=False, write=True, relock=True)
+        self.assertEqual(result["status"], "relocked")
+        self.assertEqual(tap_common.load_lock("ferrum-edge")["artifacts"], expected)
+
     def test_lock_output_is_deterministic(self):
         self.run_sync(edge_routes([edge_release("1.2.0")]))
         first = tap_common.lock_path("ferrum-edge").read_text()

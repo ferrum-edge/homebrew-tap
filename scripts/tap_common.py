@@ -42,6 +42,7 @@ ALLOWED_HOSTS = {
     "codeload.github.com",
     "pypi.org",
     "files.pythonhosted.org",
+    "registry.npmjs.org",
 }
 
 USER_AGENT = "ferrum-edge-homebrew-tap-sync/1"

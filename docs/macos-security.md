@@ -88,10 +88,10 @@ at that point a conventional cask becomes the better macOS channel.
 
 The formula passes Tauri a configuration override that compiles in an empty updater public key,
 whatever key a future upstream tree carries, and `brew test` checks the built executable for it.
-Without a key the app cannot verify, and therefore never installs, an update: its update check falls
-back to pointing at the release page, and Homebrew alone replaces the keg. The formula also sets
-`ANVIL_INSTALL_CHANNEL=homebrew` at build time so that an upstream change can make the app say
-"managed by Homebrew, run `brew upgrade`" instead.
+Without a key the app cannot verify, and therefore never installs, an update, and Homebrew alone
+replaces the keg. The formula also sets `ANVIL_INSTALL_CHANNEL=homebrew` at build time. Anvil 1.2.0
+and later then say "Managed by Homebrew" when an update is available and show the `brew upgrade`
+command, with a link to the release page.
 Independently installed GitHub release builds keep their existing in-app updater.
 
 ## Owner-only actions that would add native trust

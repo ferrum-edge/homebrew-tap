@@ -60,7 +60,8 @@ generator renders from the lock. Existing upstream archives are never renamed in
 When the tap's own checks change what a lock records (for example new evidence fields or the
 minimum glibc that `glibc_floor` reads from a Linux executable),
 `sync-releases.py --relock --product X` re-resolves the locked release, refuses if its tag, commit
-or any digest moved, and rewrites only the derived metadata. Locks are never edited by hand.
+or any recorded digest moved, and rewrites only the derived metadata and fields that the lock did not
+have yet. Locks are never edited by hand.
 8. Homebrew checks the same SHA-256 at install time.
 
 ## What runs where

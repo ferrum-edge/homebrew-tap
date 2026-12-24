@@ -6,7 +6,7 @@ bytes, so CI can run `--check` to prove the committed formulae were generated
 from the committed locks and nobody hand-edited them.
 
 Placeholders are `{{dotted.path}}` lookups into the lock file plus three
-computed values: `generated_notice`, `bottle_block` and `python_resources`.
+computed values: `generated_notice`, `bottle_block` and `resource_blocks`.
 An unknown placeholder, an unresolved value or a malformed checksum is an
 error; nothing is written in that case.
 """
@@ -96,7 +96,7 @@ def _bottle_order(tag: str) -> tuple[int, str]:
     return (1, tag)
 
 
-def python_resources(lock: dict[str, Any]) -> str:
+def resource_blocks(lock: dict[str, Any]) -> str:
     blocks = []
     for res in sorted(lock.get("resources", []), key=lambda r: r["name"]):
         if not SHA256_RE.match(res["sha256"]):
@@ -132,10 +132,12 @@ def render(formula: str, lock: dict[str, Any]) -> str:
     template = (TEMPLATE_DIR / f"{formula}.rb.tmpl").read_text()
     if lock.get("bottle") and "{{bottle_block}}" not in template:
         raise SyncError(f"{formula}: the lock has bottles but the template does not render them")
+    if lock.get("resources") and "{{resource_blocks}}" not in template:
+        raise SyncError(f"{formula}: the lock has resources but the template does not render them")
     computed = {
         "generated_notice": notice(formula),
         "bottle_block": bottle_block(lock),
-        "python_resources": python_resources(lock),
+        "resource_blocks": resource_blocks(lock),
     }
 
     def substitute(match: re.Match[str]) -> str:
