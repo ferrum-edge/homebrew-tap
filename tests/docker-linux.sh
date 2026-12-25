@@ -6,7 +6,8 @@ set -euo pipefail
 # Non-empty array: Bash 3.2 (macOS /bin/bash) treats an empty "${x[@]}" as unbound under `set -u`.
 run_args=(run --rm)
 if [[ "${1:-}" == "--platform" ]]; then run_args+=(--platform "$2"); shift 2; fi
-repo="$(cd "$(dirname "$0")/.." && pwd)"
+# Physical path, so the mount is the same however the checkout was reached (issue #41).
+repo="$(cd "$(dirname "$0")/.." && pwd -P)"
 docker "${run_args[@]}" -v "$repo:/tap:ro" -e FORMULAE="$*" homebrew/brew:latest bash -euo pipefail -c '
   export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_ENV_HINTS=1
   git config --global --add safe.directory "*"

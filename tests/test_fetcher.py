@@ -46,7 +46,8 @@ class Server:
     connection with a TCP reset. short: announce more bytes than are sent.
     chunked-unterminated: send the body as one chunk, then close without the
     final empty chunk.
-    http-404 / http-503: that status with a small body.
+    http-404 / http-503: that status with a small body. redirect: send the
+    client to a host off the allowlist.
     """
 
     def __init__(self, behaviours: list[str], body: bytes = BODY) -> None:
@@ -74,6 +75,8 @@ class Server:
                     elif behaviour == "chunked-unterminated":
                         head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
                         conn.sendall(head + b"%x\r\n" % len(self.body) + self.body + b"\r\n")
+                    elif behaviour == "redirect":
+                        conn.sendall(b"HTTP/1.1 302 Found\r\nLocation: https://example.com/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     elif behaviour.startswith("http-"):
                         code = behaviour[len("http-"):]
                         conn.sendall(response(f"{code} Status", b"{}"))
@@ -126,6 +129,20 @@ class FetcherRetryTests(unittest.TestCase):
         server = self.serve("short", "ok", body=payload)
         self.assertEqual(self.fetcher.sha256(server.url), (hashlib.sha256(payload).hexdigest(), len(payload)))
         self.assertEqual(server.connections(), 2)
+
+    def test_a_redirect_off_the_allowlist_is_refused_whether_hashed_or_saved(self):
+        def only_loopback(url):
+            if not url.startswith("http://127.0.0.1:"):
+                raise tap_common.SyncError(f"refusing to fetch from a non-allowlisted location: {url}")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("tap_common.check_url", only_loopback):
+            dest = Path(tmp) / "artifact"
+            for fetch in (self.fetcher.sha256, lambda url: verify.download(self.fetcher, url, dest), lambda url: self.fetcher.download(url, dest)):
+                server = self.serve("redirect")
+                with self.assertRaisesRegex(tap_common.SyncError, "non-allowlisted location: https://example.com/x"):
+                    fetch(server.url)
+                self.assertEqual(server.connections(), 1)
+            self.assertFalse(dest.exists())
 
     def test_verify_artifacts_download_rewrites_the_file_on_a_retry(self):
         payload = bytes(range(256)) * 4096

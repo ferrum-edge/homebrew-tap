@@ -42,9 +42,11 @@ class FerrumGitforgeops < Formula
       planning and diagnostics.
 
       `gitforgeops validate`, `plan` and `review` run the Ferrum Edge validator
-      (`ferrum-edge` on PATH, or FERRUM_EDGE_BINARY_PATH). Use the release your
-      repository pins: its workflows and `gitforgeops doctor` check the validator
-      against .github/ferrum-edge-checksums.txt.
+      (`ferrum-edge` on PATH, or FERRUM_EDGE_BINARY_PATH). Use the version your
+      repository pins in release/baseline.json, and check a downloaded binary
+      against the .sha256 file of its release. .github/ferrum-edge-checksums.txt
+      lists only the Linux x86_64 builds that CI may install, so on other
+      platforms `gitforgeops doctor` warns that yours is not in it.
     EOS
   end
 

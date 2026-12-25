@@ -53,10 +53,11 @@ class ShellScriptArguments(unittest.TestCase):
         self.env = dict(os.environ, PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}", RECORD=str(self.record), TAP_BREW_TESTS="skip")
         self.assertTrue(bashes(), "no bash found")
 
-    def run_script(self, bash: str, script: str, *args: str) -> list[list[str]]:
+    def run_script(self, bash: str, script: str, *args: str, cwd: Path = ROOT) -> list[list[str]]:
         self.record.write_text("")
         proc = subprocess.run(
-            [bash, script, *args], cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=120
+            # PWD as a shell that entered cwd by that name leaves it: Bash keeps it as the logical path.
+            [bash, script, *args], cwd=cwd, env=dict(self.env, PWD=str(cwd)), capture_output=True, text=True, timeout=120
         )
         self.assertEqual(proc.returncode, 0, f"{bash} {script} {args}: {proc.stderr}")
         calls = [json.loads(line) for line in self.record.read_text().splitlines()]
@@ -104,6 +105,16 @@ class ShellScriptArguments(unittest.TestCase):
                     self.assertEqual(calls[0][: len(expected)], expected)
                     self.assertEqual(len(calls[0]), len(expected) + 1)
                     self.assertIn("brew install --include-test", calls[0][-1])
+
+    def test_docker_linux_mounts_the_physical_checkout_when_opened_through_a_symlink(self):
+        link = self.tmp / "tap"
+        link.symlink_to(ROOT, target_is_directory=True)
+        for bash in bashes():
+            for cwd, script in ((link, "tests/docker-linux.sh"), (self.tmp, str(link / "tests" / "docker-linux.sh"))):
+                with self.subTest(bash=bash, script=script):
+                    calls = self.run_script(bash, script, "ferrum-edge", cwd=cwd)
+                    self.assertEqual(len(calls), 1, calls)
+                    self.assertEqual(calls[0][calls[0].index("-v") + 1], f"{ROOT}:/tap:ro")
 
 
 if __name__ == "__main__":

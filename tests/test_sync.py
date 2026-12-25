@@ -57,6 +57,8 @@ def sha(data: bytes) -> str:
 class FakeFetcher:
     """Serves canned responses by URL; raises SyncError for unknown URLs."""
 
+    keep_dir = None
+
     def __init__(self, routes: dict):
         self.routes = routes
         self.requested: list[str] = []
@@ -83,6 +85,9 @@ class FakeFetcher:
     def sha256(self, url):
         data = self._get(url)
         return sha(data), len(data)
+
+    def fetch(self, url, accept, consume):
+        return consume(io.BytesIO(self._get(url)))
 
     def download(self, url, dest):
         data = self._get(url)
@@ -487,6 +492,201 @@ class GlibcFloorTests(TempLockDir):
             self.run_sync(edge_routes([edge_release("1.2.0", bodies={"ferrum-edge-linux-x86_64": make_elf(ANVIL_LIKE_NEEDS)})]))
 
 
+class CombinedVerificationTests(TempLockDir):
+    """#40: `--verify --keep-downloads` and `--reuse-downloads` share one transfer of the glibc-checked artifact."""
+
+    ASSET = "ferrum-edge-linux-x86_64"
+    URL = f"https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.2.0/{ASSET}"
+    ELF = make_elf(ANVIL_LIKE_NEEDS)
+
+    def setUp(self):
+        super().setUp()
+        product = copy.deepcopy(self.products["ferrum-edge"])
+        product["platforms"]["linux_x86_64"]["glibc_floor"] = True
+        self.keep = self.tmp / "kept"
+        self.attested: list[bytes] = []
+        for module, name, value in (
+            (sync, "load_products", lambda: {"ferrum-edge": product}),
+            (verify_artifacts, "load_products", lambda: {"ferrum-edge": product}),
+            (verify_artifacts, "verify_attestation", lambda path, *args: self.attested.append(path.read_bytes())),
+        ):
+            patcher = mock.patch.object(module, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.routes = edge_routes([edge_release("1.2.0", bodies={self.ASSET: self.ELF})])
+        self.assertEqual(self.run_cli(sync)[0], 0)
+
+    def run_cli(self, module, *argv):
+        fetcher = FakeFetcher(self.routes)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(module, "Fetcher", lambda: fetcher), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = module.main(list(argv))
+        return code, out.getvalue() + err.getvalue(), fetcher.requested.count(self.URL)
+
+    def verify_releases(self):
+        return self.run_cli(sync, "--verify", "--keep-downloads", str(self.keep))
+
+    def verify_bytes(self):
+        return self.run_cli(verify_artifacts, "--reuse-downloads", str(self.keep))
+
+    def kept(self):
+        return [path.read_bytes() for path in self.keep.iterdir()]
+
+    def edit_lock(self, change):
+        lock = tap_common.load_lock("ferrum-edge")
+        change(lock)
+        tap_common.write_lock("ferrum-edge", lock)
+
+    def test_the_linux_artifact_is_transferred_once(self):
+        code, output, transfers = self.verify_releases()
+        self.assertEqual((code, transfers), (0, 1), output)
+        self.assertEqual(self.kept(), [self.ELF], "only the inspected artifact is kept")
+        code, output, transfers = self.verify_bytes()
+        self.assertEqual((code, transfers), (0, 0), output)
+        self.assertIn(f"linux_x86_64 {self.ASSET}: OK {sha(self.ELF)}", output)
+        self.assertEqual(output.count(": OK "), len(list(verify_artifacts.entries(tap_common.load_lock("ferrum-edge"), set(tap_common.PLATFORMS)))))
+
+    def test_each_command_alone_downloads_for_itself(self):
+        self.assertEqual(self.run_cli(sync, "--verify")[::2], (0, 1))
+        self.assertEqual(self.run_cli(verify_artifacts)[::2], (0, 1))
+        self.assertFalse(self.keep.exists())
+        # Nothing was kept: the directory changes nothing.
+        self.keep.mkdir()
+        self.assertEqual(self.verify_bytes()[::2], (0, 1))
+
+    def test_a_kept_file_that_changed_fails_without_a_second_download(self):
+        self.verify_releases()
+        path, = self.keep.iterdir()
+        for label, data, message in (
+            ("changed", b"X" + self.ELF[1:], "downloaded digest"),
+            ("truncated", self.ELF[:-1], "downloaded digest"),
+            ("empty", b"", "downloaded digest"),
+            ("longer", self.ELF + b"X", "artifact is larger than"),
+        ):
+            with self.subTest(case=label):
+                path.write_bytes(data)
+                code, output, transfers = self.verify_bytes()
+                self.assertEqual((code, transfers), (1, 0), output)
+                self.assertIn(f"{self.ASSET}: FAILED: {message}", output)
+
+    def test_a_kept_file_must_have_the_locked_size(self):
+        self.verify_releases()
+        self.edit_lock(lambda lock: lock["artifacts"]["linux_x86_64"].update(size=len(self.ELF) + 1))
+        code, output, _ = self.verify_bytes()
+        self.assertEqual(code, 1)
+        self.assertIn(f"lock says {len(self.ELF) + 1}", output)
+
+    def test_an_artifact_that_differs_from_the_release_is_not_kept(self):
+        self.verify_releases()
+        self.routes[self.URL] = self.ELF[:-1]
+        code, output, _ = self.verify_releases()
+        self.assertEqual(code, 1)
+        self.assertIn("downloaded bytes differ", output)
+        self.assertEqual(self.kept(), [], "the file kept by the earlier run is gone too")
+
+    def test_release_metadata_and_the_floor_are_still_checked(self):
+        for label, change in (
+            ("requirements", lambda lock: lock["requirements"]["linux_x86_64"].update(glibc="2.17")),
+            ("artifacts", lambda lock: lock["artifacts"]["linux_x86_64"].update(sha256="0" * 64)),
+            ("commit", lambda lock: lock.update(commit="b" * 40)),
+        ):
+            with self.subTest(field=label):
+                good = tap_common.load_lock("ferrum-edge")
+                self.edit_lock(change)
+                code, output, _ = self.verify_releases()
+                self.assertEqual(code, 1)
+                self.assertIn(f"upstream {label} changed after the tap locked it", output)
+                tap_common.write_lock("ferrum-edge", good)
+
+    def test_a_required_attestation_checks_the_kept_bytes(self):
+        self.verify_releases()
+        self.edit_lock(lambda lock: lock["artifacts"]["linux_x86_64"].update(attested=True))
+        code, output, transfers = self.verify_bytes()
+        self.assertEqual((code, transfers), (0, 0), output)
+        self.assertEqual(self.attested, [self.ELF])
+        self.assertIn("(attestation verified)", output)
+        path, = self.keep.iterdir()
+        path.write_bytes(b"other")
+        self.assertEqual(self.verify_bytes()[0], 1)
+        self.assertEqual(self.attested, [self.ELF], "unverified bytes never reach the attestation check")
+
+    def test_the_attestation_covers_a_private_copy_even_if_the_kept_file_is_replaced(self):
+        self.verify_releases()
+        self.edit_lock(lambda lock: lock["artifacts"]["linux_x86_64"].update(attested=True))
+        kept, = self.keep.iterdir()
+
+        def replace_then_attest(path, *args):
+            kept.write_bytes(b"replaced")
+            self.assertNotEqual(path.resolve().parent, self.keep.resolve())
+            self.attested.append(path.read_bytes())
+
+        with mock.patch.object(verify_artifacts, "verify_attestation", replace_then_attest):
+            code, output, _ = self.verify_bytes()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.attested, [self.ELF])
+
+    def test_a_kept_entry_that_is_not_a_readable_regular_file_fails_alone(self):
+        self.verify_releases()
+        path, = self.keep.iterdir()
+        good = self.tmp / "good"
+        good.write_bytes(self.ELF)
+        others = len(list(verify_artifacts.entries(tap_common.load_lock("ferrum-edge"), set(tap_common.PLATFORMS)))) - 1
+        cases = {
+            "directory": path.mkdir,
+            "fifo": lambda: os.mkfifo(path),
+            "symlink": lambda: path.symlink_to(good),
+        }
+        if os.geteuid() != 0:
+            cases["unreadable"] = lambda: (path.write_bytes(self.ELF), path.chmod(0))
+        for label, create in cases.items():
+            with self.subTest(case=label):
+                path.unlink(missing_ok=True)
+                create()
+                code, output, transfers = self.verify_bytes()
+                self.assertEqual((code, transfers), (1, 0), output)
+                self.assertRegex(output, f"{self.ASSET}: FAILED: .*kept download")
+                self.assertEqual(output.count(": OK "), others, "the other artifacts are still checked")
+                if label == "directory":
+                    code, output, _ = self.verify_releases()
+                    self.assertEqual(code, 1)
+                    self.assertIn("cannot store the download", output)
+                    path.rmdir()
+
+    def test_a_download_that_cannot_be_kept_fails_that_product_only(self):
+        # "second" has no glibc floor, so nothing of it is downloaded to be kept.
+        products = {"ferrum-edge": sync.load_products()["ferrum-edge"], "second": self.products["ferrum-edge"]}
+        summary = self.tmp / "summary.json"
+        self.keep.mkdir()
+
+        def check():
+            summary.unlink(missing_ok=True)
+            code, output, _ = self.run_cli(sync, "--verify", "--keep-downloads", str(self.keep), "--summary", str(summary))
+            self.assertEqual(code, 1, output)
+            first, second = json.loads(summary.read_text())
+            self.assertEqual((first["formula"], first["status"]), ("ferrum-edge", "error"))
+            self.assertIn(f"{self.ASSET}: cannot store the download", first["error"])
+            self.assertEqual((second["formula"], second["status"]), ("second", "verified"))
+            self.assertEqual(self.kept(), [])
+
+        with mock.patch.object(sync, "load_products", lambda: products):
+            self.assertEqual(self.run_cli(sync)[0], 0)
+            with self.subTest(case="replace fails"), mock.patch.object(Path, "replace", side_effect=OSError("disk error")):
+                check()
+            if os.geteuid() != 0:
+                with self.subTest(case="unwritable directory"):
+                    self.keep.chmod(0o500)
+                    try:
+                        check()
+                    finally:
+                        self.keep.chmod(0o700)
+
+    def test_misused_options_are_usage_errors(self):
+        for module, argv in ((sync, ["--keep-downloads", str(self.keep)]), (verify_artifacts, ["--reuse-downloads", str(self.keep)])):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as caught:
+                self.run_cli(module, *argv)
+            self.assertEqual(caught.exception.code, 2)
+
+
 class ManifestTests(unittest.TestCase):
     def test_parse_manifest_conflicting_entries(self):
         text = f"{'1' * 64}  a.tar.gz\n{'2' * 64}  ./a.tar.gz\n"
@@ -873,6 +1073,34 @@ class RecordBottleTests(unittest.TestCase):
                     record.collect([path], "ferrum-gitforgeops", "1.0.1")
         finally:
             shutil.rmtree(tmp)
+
+    def collect_one(self, rebuild, suffix):
+        """collect() over one arm64_linux bottle named with `suffix` after ".bottle"."""
+        name = "ferrum-gitforgeops"
+        entry = {"filename": f"{name}-1.2.0.arm64_linux.bottle{suffix}.tar.gz", "sha256": "4" * 64}
+        data = {name: {"formula": {"pkg_version": "1.2.0"},
+                       "bottle": {"rebuild": rebuild, "cellar": "any_skip_relocation", "tags": {"arm64_linux": entry}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bottle.json"
+            path.write_text(json.dumps(data))
+            return record.collect([path], name, "1.2.0")
+
+    def test_collect_requires_the_filename_homebrew_derives_from_the_rebuild(self):
+        # #37: Homebrew requests ".bottle.tar.gz" for rebuild 0 and ".bottle.N.tar.gz" above it.
+        for rebuild, suffix in ((0, ""), (1, ".1"), (12, ".12")):
+            with self.subTest(rebuild=rebuild, suffix=suffix):
+                files, recorded = self.collect_one(rebuild, suffix)
+                self.assertEqual(recorded, rebuild)
+                self.assertEqual(files["arm64_linux"]["filename"], f"ferrum-gitforgeops-1.2.0.arm64_linux.bottle{suffix}.tar.gz")
+        for rebuild, suffix in ((1, ""), (0, ".1"), (0, ".0"), (1, ".2"), (1, ".01"), (12, ".1")):
+            with self.subTest(rebuild=rebuild, suffix=suffix), \
+                    self.assertRaisesRegex(tap_common.SyncError, "unexpected download filename"):
+                self.collect_one(rebuild, suffix)
+
+    def test_collect_refuses_a_rebuild_that_is_not_a_non_negative_integer(self):
+        for rebuild, suffix in ((-1, ".-1"), ("1", ".1"), (1.0, ".1"), (True, ".1"), (None, "")):
+            with self.subTest(rebuild=rebuild), self.assertRaisesRegex(tap_common.SyncError, "non-negative integer"):
+                self.collect_one(rebuild, suffix)
 
 
 class OfflineOpener:

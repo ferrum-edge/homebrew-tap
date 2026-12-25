@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -34,8 +33,11 @@ def collect(paths: list[Path], formula: str, version: str) -> tuple[dict, int]:
             if info["formula"]["pkg_version"] != version:
                 raise SyncError(f"{path} is for {info['formula']['pkg_version']}, lock is {version}")
             bottle = info["bottle"]
-            rebuild = bottle.get("rebuild", 0) if rebuild is None else rebuild
-            if bottle.get("rebuild", 0) != rebuild:
+            declared = bottle.get("rebuild", 0)
+            if type(declared) is not int or declared < 0:
+                raise SyncError(f"{path}: rebuild must be a non-negative integer, not {declared!r}")
+            rebuild = declared if rebuild is None else rebuild
+            if declared != rebuild:
                 raise SyncError("bottles disagree on rebuild number")
             for tag, tag_info in bottle["tags"].items():
                 digest = tag_info["sha256"]
@@ -43,11 +45,13 @@ def collect(paths: list[Path], formula: str, version: str) -> tuple[dict, int]:
                     raise SyncError(f"{path}: bad digest for {tag}")
                 cellar = bottle.get("cellar") if tag_info.get("cellar") is None else tag_info["cellar"]
                 # `filename` is the name Homebrew requests from root_url;
-                # `local_filename` (with `--`) is only the name on disk.
+                # `local_filename` (with `--`) is only the name on disk. Homebrew
+                # derives it from the formula's `rebuild`, so any other suffix
+                # would publish a file that no install ever asks for.
                 remote = tag_info.get("filename") or ""
-                expected = re.compile(rf"{re.escape(formula)}-{re.escape(version)}\.{re.escape(tag)}\.bottle(\.[0-9]+)?\.tar\.gz")
-                if not expected.fullmatch(remote):
-                    raise SyncError(f"{path}: missing or unexpected download filename {remote!r} for {tag}")
+                expected = f"{formula}-{version}.{tag}.bottle{f'.{declared}' if declared else ''}.tar.gz"
+                if remote != expected:
+                    raise SyncError(f"{path}: missing or unexpected download filename {remote!r} for {tag}, expected {expected!r}")
                 files[tag] = {"cellar": str(cellar), "sha256": digest, "filename": remote}
     if not files:
         raise SyncError("no bottles found")
