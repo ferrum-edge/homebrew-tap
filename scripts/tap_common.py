@@ -98,6 +98,9 @@ class Fetcher:
     redirects, and every hop must stay on the allowlist.
     """
 
+    # Where sync-releases.py --verify --keep-downloads leaves admitted artifacts.
+    keep_dir: Path | None = None
+
     def __init__(self, token: str | None = None, retries: int = 3) -> None:
         self.token = token if token is not None else os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
         self.retries = retries
@@ -182,6 +185,24 @@ class Fetcher:
             return digest.hexdigest(), body.size
 
         return self.fetch(url, "application/octet-stream", consume)
+
+
+def kept_download(directory: Path, url: str) -> Path:
+    """Where a download of url is kept in directory, so another script can find it.
+
+    The name says only which URL the bytes came from. Whoever reads the file
+    must hash it and compare it with the lock, as for a new download.
+    """
+    return directory / hashlib.sha256(url.encode()).hexdigest()
+
+
+def file_sha256(path: Path) -> tuple[str, int]:
+    digest, size = hashlib.sha256(), 0
+    with path.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
 
 
 T = TypeVar("T")

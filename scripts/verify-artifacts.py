@@ -12,6 +12,11 @@ Exit 0 when everything matches, 1 otherwise. Every --product name must be in
 the catalog (exit 2 before any download otherwise), and each named product
 must have a lock with something to verify for the selected platforms. Without
 --product, a catalog entry that has no lock yet is skipped.
+
+With --reuse-downloads DIR, an artifact that `sync-releases.py --verify
+--keep-downloads DIR` has just downloaded is read from DIR instead of being
+downloaded again. It is hashed here and compared with the lock like any other;
+a kept file that does not match fails, with no second download.
 """
 
 from __future__ import annotations
@@ -27,7 +32,17 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from tap_common import PLATFORMS, PRODUCT_ERRORS, Fetcher, SyncError, failure_message, load_lock, load_products  # noqa: E402
+from tap_common import (  # noqa: E402
+    PLATFORMS,
+    PRODUCT_ERRORS,
+    Fetcher,
+    SyncError,
+    failure_message,
+    file_sha256,
+    kept_download,
+    load_lock,
+    load_products,
+)
 
 
 def entries(lock: dict, platforms: set[str]):
@@ -85,8 +100,14 @@ def check_bytes(item: dict, digest: str, size: int) -> None:
         raise SyncError(f"downloaded {size} bytes, lock says {item['size']}")
 
 
-def verify_item(fetcher: Fetcher, item: dict, attest: Callable[[Path], None]) -> None:
+def verify_item(fetcher: Fetcher, item: dict, attest: Callable[[Path], None], reuse_dir: Path | None = None) -> None:
     """Check one locked item; attest(path) runs on the hashed file if the lock records an attestation."""
+    kept = kept_download(reuse_dir, item["url"]) if reuse_dir else None
+    if kept and kept.exists():
+        check_bytes(item, *file_sha256(kept))
+        if item.get("attested"):
+            attest(kept)
+        return
     if not item.get("attested"):
         # Only the digest and size matter: hash the stream, keep no copy.
         check_bytes(item, *fetcher.sha256(item["url"]))
@@ -101,6 +122,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--product", action="append", help="formula to verify (repeatable; default: all)")
     parser.add_argument("--platform", action="append", choices=PLATFORMS, help="limit binary artifacts to these platforms")
+    parser.add_argument(
+        "--reuse-downloads", type=Path, metavar="DIR", help="read artifacts kept by sync-releases.py --verify --keep-downloads DIR from there"
+    )
     args = parser.parse_args(argv)
 
     products = load_products()
@@ -110,6 +134,8 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [name for name in requested if name not in products]
     if unknown:
         parser.error(f"unknown product(s): {', '.join(unknown)}")
+    if args.reuse_downloads and not args.reuse_downloads.is_dir():
+        parser.error(f"--reuse-downloads: not a directory: {args.reuse_downloads}")
     platforms = set(args.platform or PLATFORMS)
     fetcher = Fetcher()
     failed = False
@@ -132,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
 
         for label, item in selected:
             try:
-                verify_item(fetcher, item, attest)
+                verify_item(fetcher, item, attest, args.reuse_downloads)
                 print(f"{formula} {label}: OK {item['sha256']}" + (" (attestation verified)" if item.get("attested") else ""))
             except PRODUCT_ERRORS as err:
                 failed = True

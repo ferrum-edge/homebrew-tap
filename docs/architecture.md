@@ -54,7 +54,10 @@ generator renders from the lock. Existing upstream archives are never renamed in
    workflow. No Ferrum release publishes attestations for binaries yet.
 7. CI downloads every artifact and hashes it independently (`scripts/verify-artifacts.py`), and
    re-resolves exactly the locked releases, read-only, to detect moved tags or replaced assets
-   (`sync-releases.py --verify`). A pull request may not lower any formula's version
+   (`sync-releases.py --verify`). Reading a glibc floor needs the artifact itself, so CI passes
+   `--keep-downloads DIR` there and `--reuse-downloads DIR` to `verify-artifacts.py`, which hashes
+   the kept file against the lock instead of downloading it again. Without these options each
+   command downloads everything it checks. A pull request may not lower any formula's version
    (`scripts/check-no-regression.py`).
 
 When the tap's own checks change what a lock records (for example new evidence fields or the

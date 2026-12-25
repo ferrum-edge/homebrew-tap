@@ -57,6 +57,8 @@ def sha(data: bytes) -> str:
 class FakeFetcher:
     """Serves canned responses by URL; raises SyncError for unknown URLs."""
 
+    keep_dir = None
+
     def __init__(self, routes: dict):
         self.routes = routes
         self.requested: list[str] = []
@@ -485,6 +487,126 @@ class GlibcFloorTests(TempLockDir):
         product["platforms"]["macos_arm64"]["glibc_floor"] = True
         with self.assertRaisesRegex(tap_common.SyncError, "only meaningful for Linux"):
             self.run_sync(edge_routes([edge_release("1.2.0", bodies={"ferrum-edge-linux-x86_64": make_elf(ANVIL_LIKE_NEEDS)})]))
+
+
+class CombinedVerificationTests(TempLockDir):
+    """#40: `--verify --keep-downloads` and `--reuse-downloads` share one transfer of the glibc-checked artifact."""
+
+    ASSET = "ferrum-edge-linux-x86_64"
+    URL = f"https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.2.0/{ASSET}"
+    ELF = make_elf(ANVIL_LIKE_NEEDS)
+
+    def setUp(self):
+        super().setUp()
+        product = copy.deepcopy(self.products["ferrum-edge"])
+        product["platforms"]["linux_x86_64"]["glibc_floor"] = True
+        self.keep = self.tmp / "kept"
+        self.attested: list[bytes] = []
+        for module, name, value in (
+            (sync, "load_products", lambda: {"ferrum-edge": product}),
+            (verify_artifacts, "load_products", lambda: {"ferrum-edge": product}),
+            (verify_artifacts, "verify_attestation", lambda path, *args: self.attested.append(path.read_bytes())),
+        ):
+            patcher = mock.patch.object(module, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.routes = edge_routes([edge_release("1.2.0", bodies={self.ASSET: self.ELF})])
+        self.assertEqual(self.run_cli(sync)[0], 0)
+
+    def run_cli(self, module, *argv):
+        fetcher = FakeFetcher(self.routes)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(module, "Fetcher", lambda: fetcher), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = module.main(list(argv))
+        return code, out.getvalue() + err.getvalue(), fetcher.requested.count(self.URL)
+
+    def verify_releases(self):
+        return self.run_cli(sync, "--verify", "--keep-downloads", str(self.keep))
+
+    def verify_bytes(self):
+        return self.run_cli(verify_artifacts, "--reuse-downloads", str(self.keep))
+
+    def kept(self):
+        return [path.read_bytes() for path in self.keep.iterdir()]
+
+    def edit_lock(self, change):
+        lock = tap_common.load_lock("ferrum-edge")
+        change(lock)
+        tap_common.write_lock("ferrum-edge", lock)
+
+    def test_the_linux_artifact_is_transferred_once(self):
+        code, output, transfers = self.verify_releases()
+        self.assertEqual((code, transfers), (0, 1), output)
+        self.assertEqual(self.kept(), [self.ELF], "only the inspected artifact is kept")
+        code, output, transfers = self.verify_bytes()
+        self.assertEqual((code, transfers), (0, 0), output)
+        self.assertIn(f"linux_x86_64 {self.ASSET}: OK {sha(self.ELF)}", output)
+        self.assertEqual(output.count(": OK "), len(list(verify_artifacts.entries(tap_common.load_lock("ferrum-edge"), set(tap_common.PLATFORMS)))))
+
+    def test_each_command_alone_downloads_for_itself(self):
+        self.assertEqual(self.run_cli(sync, "--verify")[::2], (0, 1))
+        self.assertEqual(self.run_cli(verify_artifacts)[::2], (0, 1))
+        self.assertFalse(self.keep.exists())
+        # Nothing was kept: the directory changes nothing.
+        self.keep.mkdir()
+        self.assertEqual(self.verify_bytes()[::2], (0, 1))
+
+    def test_a_kept_file_that_changed_fails_without_a_second_download(self):
+        self.verify_releases()
+        path, = self.keep.iterdir()
+        for label, data in (("changed", b"X" + self.ELF[1:]), ("truncated", self.ELF[:-1]), ("empty", b"")):
+            with self.subTest(case=label):
+                path.write_bytes(data)
+                code, output, transfers = self.verify_bytes()
+                self.assertEqual((code, transfers), (1, 0), output)
+                self.assertIn(f"{self.ASSET}: FAILED: downloaded digest", output)
+
+    def test_a_kept_file_must_have_the_locked_size(self):
+        self.verify_releases()
+        self.edit_lock(lambda lock: lock["artifacts"]["linux_x86_64"].update(size=1))
+        code, output, _ = self.verify_bytes()
+        self.assertEqual(code, 1)
+        self.assertIn("lock says 1", output)
+
+    def test_an_artifact_that_differs_from_the_release_is_not_kept(self):
+        self.verify_releases()
+        self.routes[self.URL] = self.ELF[:-1]
+        code, output, _ = self.verify_releases()
+        self.assertEqual(code, 1)
+        self.assertIn("downloaded bytes differ", output)
+        self.assertEqual(self.kept(), [], "the file kept by the earlier run is gone too")
+
+    def test_release_metadata_and_the_floor_are_still_checked(self):
+        for label, change in (
+            ("requirements", lambda lock: lock["requirements"]["linux_x86_64"].update(glibc="2.17")),
+            ("artifacts", lambda lock: lock["artifacts"]["linux_x86_64"].update(sha256="0" * 64)),
+            ("commit", lambda lock: lock.update(commit="b" * 40)),
+        ):
+            with self.subTest(field=label):
+                good = tap_common.load_lock("ferrum-edge")
+                self.edit_lock(change)
+                code, output, _ = self.verify_releases()
+                self.assertEqual(code, 1)
+                self.assertIn(f"upstream {label} changed after the tap locked it", output)
+                tap_common.write_lock("ferrum-edge", good)
+
+    def test_a_required_attestation_checks_the_kept_bytes(self):
+        self.verify_releases()
+        self.edit_lock(lambda lock: lock["artifacts"]["linux_x86_64"].update(attested=True))
+        code, output, transfers = self.verify_bytes()
+        self.assertEqual((code, transfers), (0, 0), output)
+        self.assertEqual(self.attested, [self.ELF])
+        self.assertIn("(attestation verified)", output)
+        path, = self.keep.iterdir()
+        path.write_bytes(b"other")
+        self.assertEqual(self.verify_bytes()[0], 1)
+        self.assertEqual(self.attested, [self.ELF], "unverified bytes never reach the attestation check")
+
+    def test_misused_options_are_usage_errors(self):
+        for module, argv in ((sync, ["--keep-downloads", str(self.keep)]), (verify_artifacts, ["--reuse-downloads", str(self.keep)])):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as caught:
+                self.run_cli(module, *argv)
+            self.assertEqual(caught.exception.code, 2)
 
 
 class ManifestTests(unittest.TestCase):

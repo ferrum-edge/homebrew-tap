@@ -104,13 +104,15 @@ jobs:
       - name: Releases have not moved since they were locked
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 -I scripts/sync-releases.py --verify
+        # The glibc check downloads a Linux artifact; keep it, so the next step
+        # hashes those bytes instead of downloading them a second time.
+        run: python3 -I scripts/sync-releases.py --verify --keep-downloads "$RUNNER_TEMP/verified-downloads"
 
       - name: Download and hash every locked artifact; verify attestations
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I scripts/verify-artifacts.py
+        run: python3 -I scripts/verify-artifacts.py --reuse-downloads "$RUNNER_TEMP/verified-downloads"
 
   install:
     name: ${{ matrix.formula }} on ${{ matrix.runner }}

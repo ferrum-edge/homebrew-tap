@@ -45,6 +45,7 @@ from tap_common import (  # noqa: E402
     dump_json,
     failure_message,
     glibc_floor,
+    kept_download,
     load_lock,
     load_products,
     parse_version,
@@ -278,14 +279,19 @@ def read_glibc_floor(fetcher: Fetcher, platform: str, artifact: dict) -> str:
     """
     if not platform.startswith("linux_"):
         raise SyncError(f"glibc_floor is only meaningful for Linux platforms, not {platform}")
-    with tempfile.TemporaryDirectory() as tmp:
+    kept = kept_download(fetcher.keep_dir, artifact["url"]) if fetcher.keep_dir else None
+    if kept:
+        kept.unlink(missing_ok=True)  # never leave an earlier run's file behind a failure
+    with tempfile.TemporaryDirectory(dir=fetcher.keep_dir) as tmp:
         path = Path(tmp) / artifact["asset"]
         digest, size = fetcher.download(artifact["url"], path)
         if digest != artifact["sha256"] or size != artifact["size"]:
             raise SyncError(f"{artifact['asset']}: downloaded bytes differ from the release asset")
         floor = glibc_floor(path)
-    if floor is None:
-        raise SyncError(f"{artifact['asset']}: no versioned glibc requirement found; remove glibc_floor for {platform}")
+        if floor is None:
+            raise SyncError(f"{artifact['asset']}: no versioned glibc requirement found; remove glibc_floor for {platform}")
+        if kept:
+            path.replace(kept)
     return floor
 
 
@@ -493,10 +499,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="re-resolve the locked releases; if tag, commit and digests are unchanged, rewrite derived metadata (e.g. evidence)",
     )
+    parser.add_argument(
+        "--keep-downloads",
+        type=Path,
+        metavar="DIR",
+        help="with --verify: keep the artifacts it had to download in DIR, for verify-artifacts.py --reuse-downloads DIR",
+    )
     parser.add_argument("--summary", type=Path, help="write a JSON summary of results here")
     args = parser.parse_args(argv)
     if sum((args.verify, args.check, args.relock)) > 1:
         parser.error("--verify, --check and --relock are mutually exclusive")
+    if args.keep_downloads and not args.verify:
+        parser.error("--keep-downloads needs --verify")
 
     products = load_products()
     selected = args.product or sorted(products)
@@ -505,6 +519,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"unknown product(s): {', '.join(unknown)}")
 
     fetcher = Fetcher()
+    if args.keep_downloads:
+        args.keep_downloads.mkdir(parents=True, exist_ok=True)
+        fetcher.keep_dir = args.keep_downloads
     results, failed = [], False
     for formula in selected:
         try:
