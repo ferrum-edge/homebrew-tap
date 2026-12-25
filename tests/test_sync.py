@@ -874,6 +874,34 @@ class RecordBottleTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
 
+    def collect_one(self, rebuild, suffix):
+        """collect() over one arm64_linux bottle named with `suffix` after ".bottle"."""
+        name = "ferrum-gitforgeops"
+        entry = {"filename": f"{name}-1.2.0.arm64_linux.bottle{suffix}.tar.gz", "sha256": "4" * 64}
+        data = {name: {"formula": {"pkg_version": "1.2.0"},
+                       "bottle": {"rebuild": rebuild, "cellar": "any_skip_relocation", "tags": {"arm64_linux": entry}}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bottle.json"
+            path.write_text(json.dumps(data))
+            return record.collect([path], name, "1.2.0")
+
+    def test_collect_requires_the_filename_homebrew_derives_from_the_rebuild(self):
+        # #37: Homebrew requests ".bottle.tar.gz" for rebuild 0 and ".bottle.N.tar.gz" above it.
+        for rebuild, suffix in ((0, ""), (1, ".1"), (12, ".12")):
+            with self.subTest(rebuild=rebuild, suffix=suffix):
+                files, recorded = self.collect_one(rebuild, suffix)
+                self.assertEqual(recorded, rebuild)
+                self.assertEqual(files["arm64_linux"]["filename"], f"ferrum-gitforgeops-1.2.0.arm64_linux.bottle{suffix}.tar.gz")
+        for rebuild, suffix in ((1, ""), (0, ".1"), (0, ".0"), (1, ".2"), (1, ".01"), (12, ".1")):
+            with self.subTest(rebuild=rebuild, suffix=suffix), \
+                    self.assertRaisesRegex(tap_common.SyncError, "unexpected download filename"):
+                self.collect_one(rebuild, suffix)
+
+    def test_collect_refuses_a_rebuild_that_is_not_a_non_negative_integer(self):
+        for rebuild, suffix in ((-1, ".-1"), ("1", ".1"), (1.0, ".1"), (True, ".1"), (None, "")):
+            with self.subTest(rebuild=rebuild), self.assertRaisesRegex(tap_common.SyncError, "non-negative integer"):
+                self.collect_one(rebuild, suffix)
+
 
 class OfflineOpener:
     """Stands in for urllib's opener so the real Fetcher runs offline.
