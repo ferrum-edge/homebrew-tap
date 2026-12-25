@@ -283,7 +283,10 @@ def read_glibc_floor(fetcher: Fetcher, platform: str, artifact: dict) -> str:
         raise SyncError(f"glibc_floor is only meaningful for Linux platforms, not {platform}")
     kept = kept_download(fetcher.keep_dir, artifact["url"]) if fetcher.keep_dir else None
     if kept:
-        kept.unlink(missing_ok=True)  # never leave an earlier run's file behind a failure
+        try:
+            kept.unlink(missing_ok=True)  # never leave an earlier run's file behind a failure
+        except OSError as err:
+            raise SyncError(f"{artifact['asset']}: cannot replace the kept download: {err}") from err
     with tempfile.TemporaryDirectory(dir=fetcher.keep_dir) as tmp:
         path = Path(tmp) / artifact["asset"]
         digest, size = fetcher.download(artifact["url"], path)

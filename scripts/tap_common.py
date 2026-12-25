@@ -196,15 +196,6 @@ def kept_download(directory: Path, url: str) -> Path:
     return directory / hashlib.sha256(url.encode()).hexdigest()
 
 
-def file_sha256(path: Path) -> tuple[str, int]:
-    digest, size = hashlib.sha256(), 0
-    with path.open("rb") as handle:
-        while chunk := handle.read(1 << 20):
-            digest.update(chunk)
-            size += len(chunk)
-    return digest.hexdigest(), size
-
-
 T = TypeVar("T")
 
 

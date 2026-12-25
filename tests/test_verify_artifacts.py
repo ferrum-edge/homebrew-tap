@@ -44,7 +44,7 @@ class ProductSelectionTests(unittest.TestCase):
         return lock
 
     def run_cli(self, *argv: str):
-        def fake_sha256(fetcher, url):
+        def fake_download(fetcher, url, *args):
             # Report exactly the bytes the lock expects, so every entry passes.
             self.downloads.append(url)
             item = next(i for _, i in self.items if i["url"] == url)
@@ -57,7 +57,7 @@ class ProductSelectionTests(unittest.TestCase):
             for entry in verify.entries(lock, set(tap_common.PLATFORMS))
         ]
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(tap_common.Fetcher, "sha256", fake_sha256), \
+        with mock.patch.object(verify, "download", fake_download), \
                 mock.patch.object(verify, "verify_attestation", lambda *args: None), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
@@ -196,12 +196,22 @@ class ArtifactBytesTests(unittest.TestCase):
         self.assertIn("(attestation verified)", out)
         self.assertEqual((self.temp_dirs, self.attested), (1, [self.BODY]))
 
+    def test_an_oversized_stream_is_dropped_one_byte_past_the_locked_size(self):
+        body = FakeResponse(self.BODY)
+        position = []
+        body.close = lambda: position.append(body.tell())
+        code, _, err = self.run_cli([body], size=10)
+        self.assertEqual(code, 1)
+        self.assertIn("larger than the 10 bytes", err)
+        self.assertEqual((position, len(self.opened)), ([11], 1), "read no further, and not retried")
+
     def test_wrong_bytes_fail_with_or_without_an_attestation(self):
         changed = b"X" + self.BODY[1:]
         for attested in (False, True):
             for label, responses, fields, message in (
                 ("changed", [FakeResponse(changed)], {}, "downloaded digest"),
                 ("size", [FakeResponse(self.BODY)], {"size": len(self.BODY) + 1}, "lock says"),
+                ("oversized", [FakeResponse(self.BODY)], {"size": len(self.BODY) - 1}, "artifact is larger than"),
                 ("truncated", [FakeResponse(self.BODY, sent=100) for _ in range(3)], {}, "connection closed after 100 of"),
             ):
                 with self.subTest(case=label, attested=attested):

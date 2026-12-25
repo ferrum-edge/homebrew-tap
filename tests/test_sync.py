@@ -86,6 +86,9 @@ class FakeFetcher:
         data = self._get(url)
         return sha(data), len(data)
 
+    def fetch(self, url, accept, consume):
+        return consume(io.BytesIO(self._get(url)))
+
     def download(self, url, dest):
         data = self._get(url)
         Path(dest).write_bytes(data)
@@ -554,19 +557,24 @@ class CombinedVerificationTests(TempLockDir):
     def test_a_kept_file_that_changed_fails_without_a_second_download(self):
         self.verify_releases()
         path, = self.keep.iterdir()
-        for label, data in (("changed", b"X" + self.ELF[1:]), ("truncated", self.ELF[:-1]), ("empty", b"")):
+        for label, data, message in (
+            ("changed", b"X" + self.ELF[1:], "downloaded digest"),
+            ("truncated", self.ELF[:-1], "downloaded digest"),
+            ("empty", b"", "downloaded digest"),
+            ("longer", self.ELF + b"X", "artifact is larger than"),
+        ):
             with self.subTest(case=label):
                 path.write_bytes(data)
                 code, output, transfers = self.verify_bytes()
                 self.assertEqual((code, transfers), (1, 0), output)
-                self.assertIn(f"{self.ASSET}: FAILED: downloaded digest", output)
+                self.assertIn(f"{self.ASSET}: FAILED: {message}", output)
 
     def test_a_kept_file_must_have_the_locked_size(self):
         self.verify_releases()
-        self.edit_lock(lambda lock: lock["artifacts"]["linux_x86_64"].update(size=1))
+        self.edit_lock(lambda lock: lock["artifacts"]["linux_x86_64"].update(size=len(self.ELF) + 1))
         code, output, _ = self.verify_bytes()
         self.assertEqual(code, 1)
-        self.assertIn("lock says 1", output)
+        self.assertIn(f"lock says {len(self.ELF) + 1}", output)
 
     def test_an_artifact_that_differs_from_the_release_is_not_kept(self):
         self.verify_releases()
@@ -601,6 +609,48 @@ class CombinedVerificationTests(TempLockDir):
         path.write_bytes(b"other")
         self.assertEqual(self.verify_bytes()[0], 1)
         self.assertEqual(self.attested, [self.ELF], "unverified bytes never reach the attestation check")
+
+    def test_the_attestation_covers_a_private_copy_even_if_the_kept_file_is_replaced(self):
+        self.verify_releases()
+        self.edit_lock(lambda lock: lock["artifacts"]["linux_x86_64"].update(attested=True))
+        kept, = self.keep.iterdir()
+
+        def replace_then_attest(path, *args):
+            kept.write_bytes(b"replaced")
+            self.assertNotEqual(path.resolve().parent, self.keep.resolve())
+            self.attested.append(path.read_bytes())
+
+        with mock.patch.object(verify_artifacts, "verify_attestation", replace_then_attest):
+            code, output, _ = self.verify_bytes()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.attested, [self.ELF])
+
+    def test_a_kept_entry_that_is_not_a_readable_regular_file_fails_alone(self):
+        self.verify_releases()
+        path, = self.keep.iterdir()
+        good = self.tmp / "good"
+        good.write_bytes(self.ELF)
+        others = len(list(verify_artifacts.entries(tap_common.load_lock("ferrum-edge"), set(tap_common.PLATFORMS)))) - 1
+        cases = {
+            "directory": path.mkdir,
+            "fifo": lambda: os.mkfifo(path),
+            "symlink": lambda: path.symlink_to(good),
+        }
+        if os.geteuid() != 0:
+            cases["unreadable"] = lambda: (path.write_bytes(self.ELF), path.chmod(0))
+        for label, create in cases.items():
+            with self.subTest(case=label):
+                path.unlink(missing_ok=True)
+                create()
+                code, output, transfers = self.verify_bytes()
+                self.assertEqual((code, transfers), (1, 0), output)
+                self.assertRegex(output, f"{self.ASSET}: FAILED: .*kept download")
+                self.assertEqual(output.count(": OK "), others, "the other artifacts are still checked")
+                if label == "directory":
+                    code, output, _ = self.verify_releases()
+                    self.assertEqual(code, 1)
+                    self.assertIn("cannot replace the kept download", output)
+                    path.rmdir()
 
     def test_misused_options_are_usage_errors(self):
         for module, argv in ((sync, ["--keep-downloads", str(self.keep)]), (verify_artifacts, ["--reuse-downloads", str(self.keep)])):

@@ -22,23 +22,26 @@ a kept file that does not match fails, with no second download.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Callable
+from typing import BinaryIO, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from tap_common import (  # noqa: E402
+    MAX_ARTIFACT_BYTES,
     PLATFORMS,
     PRODUCT_ERRORS,
     Fetcher,
     SyncError,
     failure_message,
-    file_sha256,
     kept_download,
     load_lock,
     load_products,
@@ -61,16 +64,52 @@ def entries(lock: dict, platforms: set[str]):
             yield f"bottle {tag}", {"url": f"{bottle['root_url']}/{item['filename']}", "sha256": item["sha256"]}
 
 
-def download(fetcher: Fetcher, url: str, dest: Path) -> tuple[str, int]:
+def open_kept(path: Path) -> BinaryIO | None:
+    """Open a kept download, or return None if there is none.
+
+    Only a regular file is accepted: O_NOFOLLOW refuses a symlink, and
+    O_NONBLOCK keeps a FIFO from blocking the open.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise SyncError(f"kept download is not a regular file: {path}")
+    return os.fdopen(fd, "rb")
+
+
+def download(
+    fetcher: Fetcher, url: str, dest: Path | None = None, limit: int = MAX_ARTIFACT_BYTES, reuse_dir: Path | None = None
+) -> tuple[str, int]:
+    """Return the SHA-256 and size of the bytes at url, saving them to dest if given.
+
+    The bytes come from the file kept for url in reuse_dir, if there is one,
+    and from the network otherwise. Reading stops one byte past limit.
+    """
+
     def consume(body) -> tuple[str, int]:
         # Each attempt starts the file and the digest again.
-        digest = hashlib.sha256()
-        with dest.open("wb") as out:
-            while chunk := body.read(1 << 20):
+        digest, size = hashlib.sha256(), 0
+        with dest.open("wb") if dest else contextlib.nullcontext() as out:
+            while chunk := body.read(min(1 << 20, limit + 1 - size)):
+                size += len(chunk)
+                if size > limit:
+                    raise SyncError(f"artifact is larger than the {limit} bytes allowed")
                 digest.update(chunk)
-                out.write(chunk)
-        return digest.hexdigest(), body.size
+                if out:
+                    out.write(chunk)
+        return digest.hexdigest(), size
 
+    if reuse_dir:
+        try:
+            kept = open_kept(kept_download(reuse_dir, url))
+            if kept:
+                with kept:
+                    return consume(kept)
+        except OSError as err:
+            raise SyncError(f"cannot read the kept download: {err}") from err
     return fetcher.fetch(url, "application/octet-stream", consume)
 
 
@@ -102,19 +141,15 @@ def check_bytes(item: dict, digest: str, size: int) -> None:
 
 def verify_item(fetcher: Fetcher, item: dict, attest: Callable[[Path], None], reuse_dir: Path | None = None) -> None:
     """Check one locked item; attest(path) runs on the hashed file if the lock records an attestation."""
-    kept = kept_download(reuse_dir, item["url"]) if reuse_dir else None
-    if kept and kept.exists():
-        check_bytes(item, *file_sha256(kept))
-        if item.get("attested"):
-            attest(kept)
-        return
+    limit = item.get("size", MAX_ARTIFACT_BYTES)
     if not item.get("attested"):
         # Only the digest and size matter: hash the stream, keep no copy.
-        check_bytes(item, *fetcher.sha256(item["url"]))
+        check_bytes(item, *download(fetcher, item["url"], None, limit, reuse_dir))
         return
     with tempfile.TemporaryDirectory() as tmp:
+        # A private copy, so the attestation covers the very bytes that were hashed.
         path = Path(tmp) / "artifact"
-        check_bytes(item, *download(fetcher, item["url"], path))
+        check_bytes(item, *download(fetcher, item["url"], path, limit, reuse_dir))
         attest(path)
 
 
