@@ -649,8 +649,36 @@ class CombinedVerificationTests(TempLockDir):
                 if label == "directory":
                     code, output, _ = self.verify_releases()
                     self.assertEqual(code, 1)
-                    self.assertIn("cannot replace the kept download", output)
+                    self.assertIn("cannot store the download", output)
                     path.rmdir()
+
+    def test_a_download_that_cannot_be_kept_fails_that_product_only(self):
+        # "second" has no glibc floor, so nothing of it is downloaded to be kept.
+        products = {"ferrum-edge": sync.load_products()["ferrum-edge"], "second": self.products["ferrum-edge"]}
+        summary = self.tmp / "summary.json"
+        self.keep.mkdir()
+
+        def check():
+            summary.unlink(missing_ok=True)
+            code, output, _ = self.run_cli(sync, "--verify", "--keep-downloads", str(self.keep), "--summary", str(summary))
+            self.assertEqual(code, 1, output)
+            first, second = json.loads(summary.read_text())
+            self.assertEqual((first["formula"], first["status"]), ("ferrum-edge", "error"))
+            self.assertIn(f"{self.ASSET}: cannot store the download", first["error"])
+            self.assertEqual((second["formula"], second["status"]), ("second", "verified"))
+            self.assertEqual(self.kept(), [])
+
+        with mock.patch.object(sync, "load_products", lambda: products):
+            self.assertEqual(self.run_cli(sync)[0], 0)
+            with self.subTest(case="replace fails"), mock.patch.object(Path, "replace", side_effect=OSError("disk error")):
+                check()
+            if os.geteuid() != 0:
+                with self.subTest(case="unwritable directory"):
+                    self.keep.chmod(0o500)
+                    try:
+                        check()
+                    finally:
+                        self.keep.chmod(0o700)
 
     def test_misused_options_are_usage_errors(self):
         for module, argv in ((sync, ["--keep-downloads", str(self.keep)]), (verify_artifacts, ["--reuse-downloads", str(self.keep)])):
