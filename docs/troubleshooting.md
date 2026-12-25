@@ -48,13 +48,15 @@ does not compare that binary with a checksum list before running it, so verify i
    the pin.
 3. Otherwise download the asset for your platform (`ferrum-edge-macos-aarch64`,
    `ferrum-edge-macos-x86_64`, `ferrum-edge-linux-aarch64` or `ferrum-edge-linux-x86_64`) and check
-   it against the `.sha256` file published beside it:
+   it against the `.sha256` file published beside it. Set your pinned version and platform in the
+   first line, and run this in your repository; nothing after a failed step runs:
    ```bash
-   version=v1.2.0 asset=ferrum-edge-macos-aarch64   # your pinned version and platform
+   version=v1.2.0 asset=ferrum-edge-macos-aarch64
    base="https://github.com/ferrum-edge/ferrum-edge/releases/download/$version"
-   curl -fLO "$base/$asset" && curl -fLO "$base/$asset.sha256"
-   shasum -a 256 -c "$asset.sha256" && chmod +x "$asset"
-   FERRUM_EDGE_BINARY_PATH="$PWD/$asset" gitforgeops validate
+   dir="$(mktemp -d)" &&
+     (cd "$dir" && curl -fLO "$base/$asset" && curl -fLO "$base/$asset.sha256" &&
+       shasum -a 256 -c "$asset.sha256" && chmod +x "$asset") &&
+     FERRUM_EDGE_BINARY_PATH="$dir/$asset" gitforgeops validate
    ```
 
 **`gitforgeops doctor` warns that the validator is not an allowlisted digest**
