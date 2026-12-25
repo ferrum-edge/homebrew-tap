@@ -159,11 +159,11 @@ class ArtifactBytesTests(unittest.TestCase):
     def record_attestation(self, path, *args):
         self.attested.append(path.read_bytes())
 
-    def run_cli(self, responses, *argv, attested=False, **fields):
-        """Verify a one-artifact lock against the scripted responses, through the real Fetcher."""
+    def run_cli(self, responses, *argv, attested=False, files=None, **fields):
+        """Verify a one-artifact lock (plus `files`, checked after it) against the scripted responses, through the real Fetcher."""
         item = {"asset": "ferrum-edge-linux-x86_64", "url": self.URL, "sha256": hashlib.sha256(self.BODY).hexdigest(),
                 "size": len(self.BODY), "attested": attested, **fields}
-        lock = {"repository": "ferrum-edge/ferrum-edge", "tag": "v9.9.9", "commit": "a" * 40, "artifacts": {"linux_x86_64": item}}
+        lock = {"repository": "ferrum-edge/ferrum-edge", "tag": "v9.9.9", "commit": "a" * 40, "artifacts": {"linux_x86_64": item}, "files": files or {}}
         (self.tmp / "ferrum-edge.json").write_text(json.dumps(lock))
         queue = list(responses)
 
@@ -204,6 +204,18 @@ class ArtifactBytesTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("larger than the 10 bytes", err)
         self.assertEqual((position, len(self.opened)), ([11], 1), "read no further, and not retried")
+
+    def test_a_malformed_locked_size_fails_that_item_only(self):
+        good = {"url": self.URL + ".good", "sha256": hashlib.sha256(self.BODY).hexdigest(), "size": len(self.BODY)}
+        for size in (None, str(len(self.BODY)), -2, True):
+            for attested in (False, True):
+                with self.subTest(size=size, attested=attested):
+                    self.opened.clear()
+                    code, out, err = self.run_cli([FakeResponse(self.BODY)], attested=attested, files={"license": good}, size=size)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(self.opened, [good["url"]], "nothing is read without a valid limit")
+                    self.assertIn("file license: OK", out)
+                    self.assertIn(f"FAILED: the locked size must be a non-negative integer, not {size!r}", err)
 
     def test_wrong_bytes_fail_with_or_without_an_attestation(self):
         changed = b"X" + self.BODY[1:]
