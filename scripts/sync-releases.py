@@ -15,8 +15,10 @@ For every product in manifests/products.json this script:
    whether GitHub artifact attestations exist for each binary.
    For a Linux platform marked `glibc_floor`, it downloads the artifact and
    records the newest glibc version its executables require.
-6. Refuses version regressions and refuses a release whose tag or asset
-   digests changed after the tap recorded them.
+6. Refuses version regressions. A newest version equal to the locked one is
+   reported as unchanged without resolving it again; `--verify` and `--relock`
+   re-resolve the locked release and refuse it if its tag or asset digests
+   changed after the tap recorded them.
 7. Writes manifests/releases/<formula>.json deterministically.
 
 It never executes anything it downloads.
