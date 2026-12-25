@@ -8,6 +8,7 @@ replaced, so nothing touches the network.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -43,7 +44,7 @@ class ProductSelectionTests(unittest.TestCase):
         return lock
 
     def run_cli(self, *argv: str):
-        def fake_download(fetcher, url, dest):
+        def fake_sha256(fetcher, url):
             # Report exactly the bytes the lock expects, so every entry passes.
             self.downloads.append(url)
             item = next(i for _, i in self.items if i["url"] == url)
@@ -56,7 +57,7 @@ class ProductSelectionTests(unittest.TestCase):
             for entry in verify.entries(lock, set(tap_common.PLATFORMS))
         ]
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(verify, "download", fake_download), \
+        with mock.patch.object(tap_common.Fetcher, "sha256", fake_sha256), \
                 mock.patch.object(verify, "verify_attestation", lambda *args: None), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
@@ -116,6 +117,99 @@ class ProductSelectionTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("ferrum-edge: no lock, skipped", out)
         self.assertTrue(self.downloads)
+
+
+class FakeResponse(io.BytesIO):
+    """An HTTP response of `body` that breaks off after `sent` bytes."""
+
+    def __init__(self, body: bytes, sent: int | None = None) -> None:
+        super().__init__(body[:sent])
+        self.headers = {"Content-Length": str(len(body))}
+
+
+class ArtifactBytesTests(unittest.TestCase):
+    """#36: only an attestation check needs the artifact on disk."""
+
+    BODY = b"artifact bytes" * 1000
+    URL = "https://github.com/ferrum-edge/ferrum-edge/releases/download/v9.9.9/ferrum-edge-linux-x86_64"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.temp_dirs = 0
+        self.attested: list[bytes] = []
+        self.opened: list[str] = []
+
+        real_temp_dir = tempfile.TemporaryDirectory
+
+        def temp_dir(*args, **kwargs):
+            self.temp_dirs += 1
+            return real_temp_dir(*args, **kwargs)
+
+        for target, name, value in (
+            (tap_common, "LOCK_DIR", self.tmp),
+            (tap_common.time, "sleep", lambda seconds: None),
+            (verify.tempfile, "TemporaryDirectory", temp_dir),
+            (verify, "verify_attestation", self.record_attestation),
+        ):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def record_attestation(self, path, *args):
+        self.attested.append(path.read_bytes())
+
+    def run_cli(self, responses, *argv, attested=False, **fields):
+        """Verify a one-artifact lock against the scripted responses, through the real Fetcher."""
+        item = {"asset": "ferrum-edge-linux-x86_64", "url": self.URL, "sha256": hashlib.sha256(self.BODY).hexdigest(),
+                "size": len(self.BODY), "attested": attested, **fields}
+        lock = {"repository": "ferrum-edge/ferrum-edge", "tag": "v9.9.9", "commit": "a" * 40, "artifacts": {"linux_x86_64": item}}
+        (self.tmp / "ferrum-edge.json").write_text(json.dumps(lock))
+        queue = list(responses)
+
+        class Opener:
+            def open(_, request, timeout=None):
+                self.opened.append(request.full_url)
+                return queue.pop(0)
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(tap_common.urllib.request, "build_opener", lambda *handlers: Opener()), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = verify.main(["--product", "ferrum-edge", *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_digest_only_artifact_is_hashed_without_a_file(self):
+        code, out, err = self.run_cli([FakeResponse(self.BODY)])
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"OK {hashlib.sha256(self.BODY).hexdigest()}\n", out)
+        self.assertEqual((self.temp_dirs, self.attested), (0, []))
+
+    def test_a_retried_transfer_is_hashed_from_the_start_without_a_file(self):
+        code, _, err = self.run_cli([FakeResponse(self.BODY, sent=100), FakeResponse(self.BODY)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.opened), 2)
+        self.assertEqual(self.temp_dirs, 0)
+
+    def test_an_attested_artifact_hands_the_hashed_bytes_to_the_attestation_check(self):
+        code, out, err = self.run_cli([FakeResponse(self.BODY, sent=100), FakeResponse(self.BODY)], attested=True)
+        self.assertEqual(code, 0, err)
+        self.assertIn("(attestation verified)", out)
+        self.assertEqual((self.temp_dirs, self.attested), (1, [self.BODY]))
+
+    def test_wrong_bytes_fail_with_or_without_an_attestation(self):
+        changed = b"X" + self.BODY[1:]
+        for attested in (False, True):
+            for label, responses, fields, message in (
+                ("changed", [FakeResponse(changed)], {}, "downloaded digest"),
+                ("size", [FakeResponse(self.BODY)], {"size": len(self.BODY) + 1}, "lock says"),
+                ("truncated", [FakeResponse(self.BODY, sent=100) for _ in range(3)], {}, "connection closed after 100 of"),
+            ):
+                with self.subTest(case=label, attested=attested):
+                    code, out, err = self.run_cli(responses, attested=attested, **fields)
+                    self.assertEqual(code, 1)
+                    self.assertIn(message, err)
+                    self.assertNotIn("OK", out)
+                    self.assertEqual(self.attested, [], "nothing unverified reaches the attestation check")
 
 
 if __name__ == "__main__":

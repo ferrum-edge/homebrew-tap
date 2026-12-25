@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -77,6 +78,25 @@ def verify_attestation(path: Path, repository: str, tag: str, commit: str, signe
         raise SyncError(f"attestation verification failed: {result.stderr.strip()}")
 
 
+def check_bytes(item: dict, digest: str, size: int) -> None:
+    if digest != item["sha256"]:
+        raise SyncError(f"downloaded digest {digest} != locked {item['sha256']}")
+    if "size" in item and size != item["size"]:
+        raise SyncError(f"downloaded {size} bytes, lock says {item['size']}")
+
+
+def verify_item(fetcher: Fetcher, item: dict, attest: Callable[[Path], None]) -> None:
+    """Check one locked item; attest(path) runs on the hashed file if the lock records an attestation."""
+    if not item.get("attested"):
+        # Only the digest and size matter: hash the stream, keep no copy.
+        check_bytes(item, *fetcher.sha256(item["url"]))
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "artifact"
+        check_bytes(item, *download(fetcher, item["url"], path))
+        attest(path)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--product", action="append", help="formula to verify (repeatable; default: all)")
@@ -106,20 +126,14 @@ def main(argv: list[str] | None = None) -> int:
         if not selected and requested:
             failed = True
             print(f"{formula}: FAILED: the lock lists nothing to verify for the selected platforms", file=sys.stderr)
+
+        def attest(path: Path) -> None:
+            verify_attestation(path, lock["repository"], lock["tag"], lock["commit"], products[formula].get("attestation_signer_workflow"))
+
         for label, item in selected:
             try:
-                with tempfile.TemporaryDirectory() as tmp:
-                    path = Path(tmp) / "artifact"
-                    digest, size = download(fetcher, item["url"], path)
-                    if digest != item["sha256"]:
-                        raise SyncError(f"downloaded digest {digest} != locked {item['sha256']}")
-                    if "size" in item and size != item["size"]:
-                        raise SyncError(f"downloaded {size} bytes, lock says {item['size']}")
-                    if item.get("attested"):
-                        verify_attestation(
-                            path, lock["repository"], lock["tag"], lock["commit"], products[formula].get("attestation_signer_workflow")
-                        )
-                print(f"{formula} {label}: OK {digest}" + (" (attestation verified)" if item.get("attested") else ""))
+                verify_item(fetcher, item, attest)
+                print(f"{formula} {label}: OK {item['sha256']}" + (" (attestation verified)" if item.get("attested") else ""))
             except PRODUCT_ERRORS as err:
                 failed = True
                 print(f"{formula} {label}: FAILED: {failure_message(err)}", file=sys.stderr)
