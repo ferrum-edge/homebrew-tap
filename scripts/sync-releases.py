@@ -282,21 +282,23 @@ def read_glibc_floor(fetcher: Fetcher, platform: str, artifact: dict) -> str:
     if not platform.startswith("linux_"):
         raise SyncError(f"glibc_floor is only meaningful for Linux platforms, not {platform}")
     kept = kept_download(fetcher.keep_dir, artifact["url"]) if fetcher.keep_dir else None
-    if kept:
-        try:
-            kept.unlink(missing_ok=True)  # never leave an earlier run's file behind a failure
-        except OSError as err:
-            raise SyncError(f"{artifact['asset']}: cannot replace the kept download: {err}") from err
-    with tempfile.TemporaryDirectory(dir=fetcher.keep_dir) as tmp:
-        path = Path(tmp) / artifact["asset"]
-        digest, size = fetcher.download(artifact["url"], path)
-        if digest != artifact["sha256"] or size != artifact["size"]:
-            raise SyncError(f"{artifact['asset']}: downloaded bytes differ from the release asset")
-        floor = glibc_floor(path)
-        if floor is None:
-            raise SyncError(f"{artifact['asset']}: no versioned glibc requirement found; remove glibc_floor for {platform}")
+    try:
         if kept:
-            path.replace(kept)
+            kept.unlink(missing_ok=True)  # never leave an earlier run's file behind a failure
+        with tempfile.TemporaryDirectory(dir=fetcher.keep_dir) as tmp:
+            path = Path(tmp) / artifact["asset"]
+            digest, size = fetcher.download(artifact["url"], path)
+            if digest != artifact["sha256"] or size != artifact["size"]:
+                raise SyncError(f"{artifact['asset']}: downloaded bytes differ from the release asset")
+            floor = glibc_floor(path)
+            if floor is None:
+                raise SyncError(f"{artifact['asset']}: no versioned glibc requirement found; remove glibc_floor for {platform}")
+            if kept:
+                path.replace(kept)
+    except PRODUCT_ERRORS:
+        raise  # HTTPError is an OSError too, and is reported with its URL
+    except OSError as err:
+        raise SyncError(f"{artifact['asset']}: cannot store the download: {err}") from err
     return floor
 
 

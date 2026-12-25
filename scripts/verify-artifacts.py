@@ -142,6 +142,8 @@ def check_bytes(item: dict, digest: str, size: int) -> None:
 def verify_item(fetcher: Fetcher, item: dict, attest: Callable[[Path], None], reuse_dir: Path | None = None) -> None:
     """Check one locked item; attest(path) runs on the hashed file if the lock records an attestation."""
     limit = item.get("size", MAX_ARTIFACT_BYTES)
+    if type(limit) is not int or limit < 0:
+        raise SyncError(f"the locked size must be a non-negative integer, not {limit!r}")
     if not item.get("attested"):
         # Only the digest and size matter: hash the stream, keep no copy.
         check_bytes(item, *download(fetcher, item["url"], None, limit, reuse_dir))
