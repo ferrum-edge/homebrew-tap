@@ -52,9 +52,14 @@ generator renders from the lock. Existing upstream archives are never renamed in
    `gh attestation verify` on the very bytes that were hashed, constrained to the release tag, the
    locked commit and, if the product names one (`attestation_signer_workflow`), its release
    workflow. No Ferrum release publishes attestations for binaries yet.
-7. CI downloads every artifact and hashes it independently (`scripts/verify-artifacts.py`), and
-   re-resolves exactly the locked releases, read-only, to detect moved tags or replaced assets
-   (`sync-releases.py --verify`). A pull request may not lower any formula's version
+7. CI runs two checks on every lock. `sync-releases.py --verify` re-resolves exactly the locked
+   releases, read-only, to detect moved tags or replaced assets. It compares release binaries by
+   GitHub's metadata and the published checksums; the only ones it downloads are the Linux binaries
+   marked `glibc_floor`. It also hashes source archives, license files and npm packages.
+   `verify-artifacts.py` hashes the bytes of every locked item against the lock. On its own it
+   downloads all of them. CI passes `--keep-downloads DIR` to the first command and
+   `--reuse-downloads DIR` to the second, which then reads the `glibc_floor` binaries from `DIR` and
+   downloads the rest. A pull request may not lower any formula's version
    (`scripts/check-no-regression.py`).
 
 When the tap's own checks change what a lock records (for example new evidence fields or the
