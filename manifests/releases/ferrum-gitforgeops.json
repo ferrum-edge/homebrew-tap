@@ -1,18 +1,18 @@
 {
-  "commit": "0ff7aad349c973384d09efdc192208bc331076d9",
+  "commit": "0b3d0eb1b77e74097b4bf9b7e378f3c762c479bd",
   "formula": "ferrum-gitforgeops",
   "kind": "github-source",
   "release": {
-    "id": 493558448,
-    "published_at": "2026-12-22T21:24:14Z",
-    "url": "https://github.com/ferrum-edge/ferrum-edge-git-forge-ops/releases/tag/v1.2.0"
+    "id": 497913447,
+    "published_at": "2026-12-26T01:25:37Z",
+    "url": "https://github.com/ferrum-edge/ferrum-edge-git-forge-ops/releases/tag/v1.4.0"
   },
   "repository": "ferrum-edge/ferrum-edge-git-forge-ops",
   "source": {
-    "sha256": "8335f4ab92391e01b28e450d9ae28043ebc744b2dd1c815b5e13f90614154c87",
-    "size": 2821981,
-    "url": "https://github.com/ferrum-edge/ferrum-edge-git-forge-ops/archive/refs/tags/v1.2.0.tar.gz"
+    "sha256": "ab01e54798f7a59a126df13a696c3f99cee545e66efe0622c722c6298610ddab",
+    "size": 2883997,
+    "url": "https://github.com/ferrum-edge/ferrum-edge-git-forge-ops/archive/refs/tags/v1.4.0.tar.gz"
   },
-  "tag": "v1.2.0",
-  "version": "1.2.0"
+  "tag": "v1.4.0",
+  "version": "1.4.0"
 }
