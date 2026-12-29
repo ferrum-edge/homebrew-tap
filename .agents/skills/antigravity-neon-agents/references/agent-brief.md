@@ -116,12 +116,15 @@ and report, exit; the controller owns post-push CI and review monitoring.
 One workflow gates this repository: `.github/workflows/ci.yml` (`CI`), on every pull request
 and on pushes to `main`, plus a weekly full run. The `Static checks` job runs the unit tests,
 the generation check, actionlint, shellcheck, `scripts/validate-formulae.sh --online`, and, on
-pull requests only, the no-regression check. The `<formula> on <runner>` matrix then installs
-and tests each selected formula on the macOS and Linux runners it supports. A pull request
-selects the changed formulae, or every formula when `scripts/`, `tests/`, or `ci.yml` changes.
-`Install matrix result` summarizes the matrix. This repository keeps no
-standing known-flake list. Treat a download or runner-image failure as infrastructure only
-when the job log shows it, and confirm the failure signature before rerunning.
+`pull_request` events only, the no-regression check. A run that the sync or bottle workflow
+dispatches for its own branch skips that check. The `Verify upstream artifacts` job checks that
+the locked releases have not moved, downloads and hashes every locked artifact, and verifies the
+attestations. The `<formula> on <runner>` matrix installs and tests each selected formula on the
+macOS and Linux runners it supports. A pull request selects the changed formulae, or every
+formula when `scripts/`, `tests/`, or `ci.yml` changes. `Install matrix result` summarizes the
+matrix. This repository keeps no standing known-flake list. Treat a download or runner-image
+failure as infrastructure only when the job log shows it, and confirm the failure signature
+before rerunning.
 
 ## Final report
 
