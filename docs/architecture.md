@@ -76,6 +76,6 @@ have yet. Locks are never edited by hand.
 | CI static, verify-artifacts | read-only token | no |
 | CI install matrix | read-only | yes (that is the test) |
 | Sync resolve | read-only | no |
-| Sync pull-request | contents and PR write | no (applies a patch) |
+| Sync pull-request | contents, PR and actions write (starts CI) | no (applies a patch) |
 | Bottle build and pour | read-only | yes |
-| Bottle publish | contents and PR write | no (uploads files) |
+| Bottle publish | contents, PR and actions write (starts CI) | no (uploads files) |

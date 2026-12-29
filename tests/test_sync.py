@@ -364,6 +364,74 @@ class SyncTests(TempLockDir):
         with self.assertRaisesRegex(tap_common.SyncError, "npm @scope/tool 2.1.0: downloaded digest"):
             sync.resolve_github_source(FakeFetcher(routes), product, {"tag_name": tag}, "1.2.0", COMMIT)
 
+    def edge_with_evidence(self):
+        """Ferrum Edge as if its release published evidence for all four platforms."""
+        product = copy.deepcopy(self.products["ferrum-edge"])
+        product["release_evidence"] = {"asset": "release-evidence.json", "format": "anvil-release-evidence"}
+        release, routes = edge_release("1.2.0")
+        targets = []
+        for platform, spec in product["platforms"].items():
+            spec["evidence_target"] = f"target-{platform}"
+            asset = sync.find_asset({**release, "_repository": product["repository"]}, spec["asset"])
+            listed = {"name": asset["name"], "sha256": sync.api_digest(asset), "size": asset["size"]}
+            targets.append({"target": spec["evidence_target"], "release_check": {"result": "pass"}, "artifacts": [listed]})
+        evidence = json.dumps({
+            "format": "anvil-release-evidence",
+            "release": {"tag": "v1.2.0", "version": "1.2.0"},
+            "source": {"repository": product["repository"], "commit": COMMIT},
+            "targets": targets,
+        })
+        url = f"https://github.com/{product['repository']}/releases/download/v1.2.0/release-evidence.json"
+        release["assets"].append({"name": "release-evidence.json", "size": len(evidence), "browser_download_url": url})
+        routes[url] = evidence
+        self.products["ferrum-edge"] = product
+        return product, edge_routes([(release, routes)])
+
+    def test_binary_release_evidence_is_checked_for_every_platform(self):
+        product, routes = self.edge_with_evidence()
+        self.run_sync(routes)
+        checked = tap_common.load_lock("ferrum-edge")["evidence"]["targets"]
+        self.assertEqual(sorted(checked), sorted(f"target-{platform}" for platform in product["platforms"]))
+
+    def test_binary_release_evidence_needs_a_target_on_every_platform(self):
+        product, routes = self.edge_with_evidence()
+        del product["platforms"]["linux_arm64"]["evidence_target"]
+        with self.assertRaisesRegex(tap_common.SyncError, "evidence_target on every platform; missing for linux_arm64$"):
+            self.run_sync(routes)
+        for spec in product["platforms"].values():
+            spec.pop("evidence_target", None)
+        with self.assertRaisesRegex(
+            tap_common.SyncError, "missing for linux_arm64, linux_x86_64, macos_arm64, macos_x86_64$"
+        ):
+            self.run_sync(routes)
+        self.assertIsNone(tap_common.load_lock("ferrum-edge"))
+
+    def test_source_release_evidence_needs_targets(self):
+        tag, repository = "anvil-v1.2.0", "ferrum-edge/ferrum-anvil"
+        url = f"https://github.com/{repository}/releases/download/{tag}/release-evidence.json"
+        evidence = {
+            "format": "anvil-release-evidence",
+            "release": {"tag": tag, "version": "1.2.0"},
+            "source": {"repository": repository, "commit": COMMIT},
+            "targets": [{"target": "aarch64-apple-darwin", "release_check": {"result": "pass"}}],
+        }
+        routes = {
+            f"https://github.com/{repository}/archive/refs/tags/{tag}.tar.gz": b"source archive",
+            f"{API}/repos/{repository}/git/ref/tags/{tag}": {"object": {"type": "commit", "sha": COMMIT}},
+            url: json.dumps(evidence),
+        }
+        release = {"tag_name": tag, "_repository": repository, "assets": [{"name": "release-evidence.json", "browser_download_url": url}]}
+
+        def resolve(release_evidence):
+            product = {"kind": "github-source", "repository": repository, "release_evidence": {"asset": "release-evidence.json", **release_evidence}}
+            return sync.resolve_github_source(FakeFetcher(routes), product, release, "1.2.0", COMMIT)
+
+        self.assertEqual(list(resolve({"targets": ["aarch64-apple-darwin"]})["evidence"]["targets"]), ["aarch64-apple-darwin"])
+        for release_evidence in ({}, {"targets": []}):
+            with self.subTest(release_evidence=release_evidence):
+                with self.assertRaisesRegex(tap_common.SyncError, "names no target to check"):
+                    resolve(release_evidence)
+
     def test_relock_records_a_new_field_and_verify_requires_it(self):
         self.run_sync(edge_routes([edge_release("1.2.0")]))
         product = self.products["ferrum-edge"]

@@ -194,6 +194,10 @@ def check_anvil_evidence(
         raise SyncError("release-evidence.json names a different repository")
     if source.get("commit") != commit:
         raise SyncError(f"release-evidence.json was built from {source.get('commit')}, but {tag} is {commit}")
+    # Without a target nothing below is compared, and the lock would still say
+    # that the evidence was checked.
+    if not targets:
+        raise SyncError("release_evidence names no target to check")
     by_target = {t.get("target"): t for t in evidence.get("targets", [])}
     checked = {}
     for target in targets:
@@ -225,6 +229,11 @@ def check_anvil_evidence(
 
 def resolve_github_binary(fetcher: Fetcher, product: dict, release: dict, version: str, commit: str) -> dict:
     repository = product["repository"]
+    if "release_evidence" in product:
+        # The evidence is compared only for the targets the platforms name.
+        missing = [platform for platform, spec in product["platforms"].items() if not spec.get("evidence_target")]
+        if missing:
+            raise SyncError(f"release_evidence needs an evidence_target on every platform; missing for {', '.join(sorted(missing))}")
     cache: dict[str, str] = {}
     artifacts = {}
     for platform, spec in product["platforms"].items():
@@ -264,9 +273,8 @@ def resolve_github_binary(fetcher: Fetcher, product: dict, release: dict, versio
     if "release_evidence" in product:
         bound: dict[str, dict] = {}
         for platform, spec in product["platforms"].items():
-            if "evidence_target" in spec:
-                art = artifacts[platform]
-                bound.setdefault(spec["evidence_target"], {})[art["asset"]] = (art["sha256"], art["size"])
+            art = artifacts[platform]
+            bound.setdefault(spec["evidence_target"], {})[art["asset"]] = (art["sha256"], art["size"])
         result["evidence"] = load_evidence(fetcher, product, release, version, commit, sorted(bound), bound)
     return result
 
