@@ -15,16 +15,17 @@ empty or placeholder formulae.
    - `github-binary`: `platforms` maps `macos_arm64`, `macos_x86_64`, `linux_arm64`,
      `linux_x86_64` to `asset` (may use `{version}`) and `checksum` (`sidecar` or `manifest`).
      Optional `files` (paths fetched at the tag's commit), `release_evidence`, `attestations`
-     (`optional` or `required`). With `release_evidence`, every platform also needs
-     `evidence_target`, the name of its target in the upstream evidence file; the sync refuses the
+     (`optional` or `required`). `release_evidence` needs `asset`, the name of the
+     release's evidence file, which must be in the `anvil-release-evidence` format. Every platform
+     then also needs `evidence_target`, the name of its target in that file; the sync refuses the
      product if one is missing. Set `"glibc_floor": true` on a Linux platform whose executables
      link the system glibc: the sync then downloads that artifact, reads the newest `GLIBC_x.y`
      version its ELF files require (weak references excepted) and records it in the lock as
      `requirements.<platform>.glibc`, for the template to render into a check that refuses older
      hosts (see `scripts/templates/ferrum-anvil-cli.rb.tmpl`).
    - `github-source`: tag archive, compiled by the formula. Optional `npm_resources` pin npm packages
-     the build needs by version and SHA-256. Optional `release_evidence` needs a non-empty `targets`
-     list: the targets in the upstream evidence file whose release check must have passed.
+     the build needs by version and SHA-256. Optional `release_evidence` needs `asset`, as above,
+     and a non-empty `targets` list: the targets in that file whose release check must have passed.
    - `pypi-sdist`: `pypi_project`, `release_checksum`, and pinned `python_resources`.
 3. **Write the template** `scripts/templates/<formula>.rb.tmpl`. Start with
    `# {{generated_notice}}`. Put `{{resource_blocks}}` where locked resources belong. If the product
