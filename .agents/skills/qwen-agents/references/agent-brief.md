@@ -114,9 +114,14 @@ and report, exit; the controller owns post-push CI and review monitoring.
    rerun only infrastructure outages demonstrated by the job log.
 7. Never merge, delete the worktree, or delete the branch.
 
-Known historical Ferrum Edge Homebrew Tap flakes include the gRPC-to-gRPC RST 502 test, native H3 gRPC
-streaming scripted-backend races, H3 WebSocket parallel QUIC startup panics, and stream-listener
-reload races. Prefer log evidence over folklore when deciding whether to rerun.
+One workflow gates this repository: `.github/workflows/ci.yml` (`CI`), on every pull request
+and on pushes to `main`, plus a weekly full run. The `Static checks` job runs the unit tests,
+the generation check, the no-regression check, actionlint, shellcheck, and
+`scripts/validate-formulae.sh --online`. The `<formula> on <runner>` matrix then installs and
+tests each changed formula on macOS and Linux (every formula when `scripts/`, `tests/`, or
+`ci.yml` changes), and `Install matrix result` summarizes it. This repository keeps no
+standing known-flake list. Treat a download or runner-image failure as infrastructure only
+when the job log shows it, and confirm the failure signature before rerunning.
 
 ## Final report
 
