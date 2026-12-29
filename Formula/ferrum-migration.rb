@@ -5,8 +5,8 @@ class FerrumMigration < Formula
 
   desc "Fail-closed migration of gateway and service-mesh config to Ferrum Edge"
   homepage "https://ferrumedge.com/migration.html"
-  url "https://files.pythonhosted.org/packages/94/69/aa1aa12a52588c2534de2b8c67519ce17df5bb83ad92bf46f937ce7bf540/ferrum_migration-1.4.0.tar.gz"
-  sha256 "2ce76df83da0eba3058cc44edc85fd081aa30bbc459d5539f43f480485934ab7"
+  url "https://files.pythonhosted.org/packages/2f/7a/bff13d930ed156cfa9e613b07784a4aaec8996f0c5f60eaac88059b13532/ferrum_migration-1.5.0.tar.gz"
+  sha256 "e18f6cae404ee3c47a8a0bf266b7214a7a722dae90e5b4dacd7ec419b4ae7697"
   license "PolyForm-Noncommercial-1.0.0"
 
   livecheck do
