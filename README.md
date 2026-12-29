@@ -33,7 +33,7 @@ brew install ferrum-edge/tap/ferrum-edge
 # Anvil CLI (headless API testing)
 brew install ferrum-edge/tap/ferrum-anvil-cli
 
-# Migration utility (Kong, NGINX, Traefik, Envoy, Istio -> Ferrum Edge)
+# Migration utility (Kong, NGINX, Traefik, Envoy, Istio, Tyk -> Ferrum Edge)
 brew install ferrum-edge/tap/ferrum-migration
 
 # GitForgeOps CLI (built from the tagged source on your machine)
