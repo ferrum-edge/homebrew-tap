@@ -13,33 +13,33 @@ class FerrumEdge < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.5.0/ferrum-edge-macos-aarch64"
-      sha256 "bb275c9ecfa533f453f7fe9f74189c5813abb0632ecdecb201777c18f8de2e58"
+      url "https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.6.0/ferrum-edge-macos-aarch64"
+      sha256 "adddbae4e288f284a4e9acecece44a61238f1e56fae1cc268b9d2fafdaa18c95"
     end
     on_intel do
-      url "https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.5.0/ferrum-edge-macos-x86_64"
-      sha256 "4a4e2342eadaccb1034af3ca94c5a7fe5fc0b43c102fd8287a02bf7f22264da9"
+      url "https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.6.0/ferrum-edge-macos-x86_64"
+      sha256 "4f6c92b7c4d7b6d2a7f8b25ded420881851c8fe93c0c6ab1a12c8c53ab0e61f8"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.5.0/ferrum-edge-linux-aarch64"
-      sha256 "47ac773e9082792274801f00e6444db834713aec205114b0822ca548f05ec9ca"
+      url "https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.6.0/ferrum-edge-linux-aarch64"
+      sha256 "9e64bc170fd29bbd4d8079b2ae09be007ee37ab2ae6c12fbc287b1945cb20427"
     end
     on_intel do
-      url "https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.5.0/ferrum-edge-linux-x86_64"
-      sha256 "925a094ef952708621b977ccbba7d69d4add5b013b05709d480574b98e3c4f2a"
+      url "https://github.com/ferrum-edge/ferrum-edge/releases/download/v1.6.0/ferrum-edge-linux-x86_64"
+      sha256 "9b005745ecfcb8ec7ef2dca8187e70b45df44a949f226397c1dd88451db41a17"
     end
   end
 
   resource "license" do
-    url "https://raw.githubusercontent.com/ferrum-edge/ferrum-edge/bb0ac8d7ef7b4730503da236ac2ec4ede0a83366/LICENSE"
+    url "https://raw.githubusercontent.com/ferrum-edge/ferrum-edge/2c97e5870c91b6bef1e553496b6722a6fdb5f832/LICENSE"
     sha256 "268bccccebdf75e42c15abf432c5599eab2d16d17a907d1b5c866988635ffcb1"
   end
 
   resource "license-commercial" do
-    url "https://raw.githubusercontent.com/ferrum-edge/ferrum-edge/bb0ac8d7ef7b4730503da236ac2ec4ede0a83366/LICENSE-COMMERCIAL.md"
+    url "https://raw.githubusercontent.com/ferrum-edge/ferrum-edge/2c97e5870c91b6bef1e553496b6722a6fdb5f832/LICENSE-COMMERCIAL.md"
     sha256 "dd81f6b1fb28b5eafbe097e40bcde05052e8b95e87d98b83a94cf563fb6a78f6"
   end
 
