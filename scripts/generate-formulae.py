@@ -38,8 +38,8 @@ PLACEHOLDER = re.compile(r"\{\{([a-z0-9_.]+)\}\}")
 # plain strings ("any_skip_relocation"); the bottle DSL needs symbols, because a string
 # is read as a literal Cellar path, which never matches, so the bottle would never pour.
 RELOCATABLE_CELLARS = ("any", "any_skip_relocation")
-CELLAR_PATH = re.compile(r"^/[A-Za-z0-9._/-]+$")
-BOTTLE_TAG = re.compile(r"^(arm64_|)(tahoe|sequoia|sonoma|ventura|monterey|big_sur)$|^(x86_64|arm64)_linux$")
+CELLAR_PATH = re.compile(r"^/[A-Za-z0-9._/-]+\Z")
+BOTTLE_TAG = re.compile(r"^(arm64_|)(tahoe|sequoia|sonoma|ventura|monterey|big_sur)\Z|^(x86_64|arm64)_linux\Z")
 
 
 def notice(formula: str) -> str:

@@ -691,6 +691,20 @@ class GlibcFloorTests(TempLockDir):
             archive.addfile(link)
         self.assertEqual(tap_common.glibc_floor(self.write("cli.tar.gz", buffer.getvalue())), "2.41")
 
+    def test_an_archive_cut_off_after_its_last_member_is_refused(self):
+        elf = make_elf(ANVIL_LIKE_NEEDS)
+        for compression in ("gz", "xz", "bz2"):
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode=f"w:{compression}") as archive:
+                info = tarfile.TarInfo("anvil")
+                info.size = len(elf)
+                archive.addfile(info, io.BytesIO(elf))
+            whole = buffer.getvalue()
+            with self.subTest(compression):
+                self.assertEqual(tap_common.glibc_floor(self.write(f"whole.tar.{compression}", whole)), "2.38")
+                with self.assertRaisesRegex(tap_common.SyncError, "damaged archive"):
+                    tap_common.glibc_floor(self.write(f"cut.tar.{compression}", whole[:-1]))
+
     def test_loader_abi_markers_count_and_unknown_glibc_names_are_refused(self):
         relr = [("libc.so.6", [("GLIBC_2.34", 0), ("GLIBC_ABI_DT_RELR", 0)]), ("libstdc++.so.6", [("GLIBCXX_3.4.32", 0)])]
         self.assertEqual(tap_common.glibc_floor(self.write("relr", make_elf(relr))), "2.36")
@@ -955,6 +969,70 @@ class CombinedVerificationTests(TempLockDir):
             self.assertEqual(caught.exception.code, 2)
 
 
+class PatternTests(unittest.TestCase):
+    def test_a_trailing_newline_is_not_part_of_a_valid_value(self):
+        for pattern, value in (
+            (tap_common.SHA256_RE, "a" * 64),
+            (tap_common.SEMVER_RE, "1.2.3"),
+            (tap_common.GLIBC_VERSION_RE, "GLIBC_2.34"),
+            (tap_common.GLIBC_FLOOR_RE, "2.34"),
+            (generate.CELLAR_PATH, "/opt/homebrew/Cellar"),
+            (generate.BOTTLE_TAG, "arm64_tahoe"),
+            (generate.BOTTLE_TAG, "x86_64_linux"),
+        ):
+            with self.subTest(value=value):
+                self.assertTrue(pattern.match(value))
+                self.assertFalse(pattern.match(value + "\n"))
+
+
+class UpstreamShapeTests(unittest.TestCase):
+    def test_only_a_missing_resource_or_an_empty_list_means_no_attestation(self):
+        url = f"{API}/repos/o/r/attestations/sha256:{'a' * 64}?per_page=1"
+        for routes, expected in (({}, False), ({url: {"attestations": []}}, False), ({url: {"attestations": [{}]}}, True)):
+            self.assertIs(sync.attestation_present(FakeFetcher(routes), "o/r", "a" * 64), expected)
+        for answer in ([], {}, "", {"attestations": False}, {"attestations": None}, {"attestations": {"a": 1}}):
+            with self.subTest(answer=answer), self.assertRaisesRegex(tap_common.SyncError, "unexpected attestations response"):
+                sync.attestation_present(FakeFetcher({url: answer}), "o/r", "a" * 64)
+
+    def test_a_release_tag_must_match_the_whole_pattern_in_ascii(self):
+        pattern = tap_common.load_products()["ferrum-edge"]["tag_pattern"]
+        url = f"{API}/repos/o/r/releases?per_page=100&page=1"
+        tags = ["v1.2.3", "v1.2.4\n", "v\uff12.3.4"]
+        found = sync.stable_releases(FakeFetcher({url: [{"tag_name": tag} for tag in tags]}), "o/r", pattern)
+        self.assertEqual([release["tag_name"] for _, release in found], ["v1.2.3"])
+
+    def list_releases(self, pages):
+        """A call of stable_releases over `pages`, each padded to a full page except the last, and its fetcher."""
+        padding = [{"tag_name": "other-product"}] * 100
+        fetcher = FakeFetcher({
+            f"{API}/repos/o/r/releases?per_page=100&page={number}": (page + padding)[:100] if number < len(pages) else page
+            for number, page in enumerate(pages, 1)
+        })
+        pattern = tap_common.load_products()["ferrum-edge"]["tag_pattern"]
+        return (lambda: sync.stable_releases(fetcher, "o/r", pattern)), fetcher
+
+    def test_the_highest_version_wins_on_whatever_page_it_is_listed(self):
+        find, _ = self.list_releases([[{"tag_name": "v1.2.0"}], [], [{"tag_name": "v1.2.5"}], [], [], [{"tag_name": "v1.3.0"}], [{"tag_name": "v1.1.0"}]])
+        self.assertEqual([release["tag_name"] for _, release in find()], ["v1.3.0", "v1.2.5", "v1.2.0", "v1.1.0"])
+
+    def test_a_release_list_that_cannot_be_read_to_its_end_is_refused(self):
+        with mock.patch.object(sync, "MAX_RELEASE_PAGES", 3):
+            find, _ = self.list_releases([[{"tag_name": "v1.2.0"}], [], [{"tag_name": "v1.1.0"}]])
+            self.assertEqual(len(find()), 2, "a list that ends on the last page is complete")
+            find, fetcher = self.list_releases([[{"tag_name": "v1.2.0"}], [], [], [{"tag_name": "v1.3.0"}]])
+            with self.assertRaisesRegex(tap_common.SyncError, "o/r: more releases than the 3 pages"):
+                find()
+            self.assertEqual(len(fetcher.requested), 3)
+
+    def test_a_tag_with_leading_zeros_is_refused_not_locked_under_another_version(self):
+        for tag in ("v01.2.3", "v1.02.3", "v1.2.03", "v1.2.00"):
+            find, _ = self.list_releases([[{"tag_name": "v1.2.0"}, {"tag_name": tag}]])
+            with self.subTest(tag=tag), self.assertRaisesRegex(tap_common.SyncError, f"not a stable X.Y.Z version: '{tag[1:]}'"):
+                find()
+        find, _ = self.list_releases([[{"tag_name": "v0.10.0"}, {"tag_name": "v0.0.0"}, {"tag_name": "v10.20.30"}]])
+        self.assertEqual([version for version, _ in find()], [(10, 20, 30), (0, 10, 0), (0, 0, 0)])
+
+
 class ManifestTests(unittest.TestCase):
     def test_parse_manifest_conflicting_entries(self):
         text = f"{'1' * 64}  a.tar.gz\n{'2' * 64}  ./a.tar.gz\n"
@@ -1020,6 +1098,17 @@ class ManifestTests(unittest.TestCase):
             sync.check_anvil_evidence(evidence, artifacts={"aarch64-apple-darwin": {"other.tar.gz": ("1" * 64, 10)}}, **kwargs)
         with self.assertRaisesRegex(tap_common.SyncError, "no target x86_64-apple-darwin"):
             sync.check_anvil_evidence(evidence, **{**kwargs, "targets": ["aarch64-apple-darwin", "x86_64-apple-darwin"]})
+
+    def test_evidence_for_another_tag_or_version_names_both_values(self):
+        kwargs = dict(repository="o/r", tag="v1.0.0", version="1.0.0", commit=COMMIT, targets=["t"])
+        for tag, version, message in (
+            ("v0.9.0", "1.0.0", r"describes v0\.9\.0, not v1\.0\.0$"),
+            ("v1.0.0", "0.9.0", r"describes version 0\.9\.0, not 1\.0\.0$"),
+            ("v1.0.0", None, r"describes version None, not 1\.0\.0$"),
+        ):
+            evidence = {"format": "anvil-release-evidence", "release": {"tag": tag, "version": version}}
+            with self.subTest(tag=tag, version=version), self.assertRaisesRegex(tap_common.SyncError, message):
+                sync.check_anvil_evidence(evidence, **kwargs)
 
     def test_desktop_requires_both_mac_evidence_targets(self):
         products = tap_common.load_products()
@@ -1521,7 +1610,7 @@ class OfflineOpener:
             if url.startswith(prefix):
                 if isinstance(answer, int):
                     raise urllib.error.HTTPError(url, answer, {404: "Not Found", 410: "Gone"}[answer], {}, io.BytesIO(b""))
-                body = json.dumps(answer).encode()
+                body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
                 # Like a real response: Fetcher reads Content-Length from its headers.
                 return urllib.response.addinfourl(
                     io.BytesIO(body), {"Content-Length": str(len(body))}, url, 200
@@ -1567,6 +1656,86 @@ class BatchFailureTests(unittest.TestCase):
                 self.assertRegex(results["ferrum-migration"]["error"], rf"^https://pypi\.org/pypi/\S+: HTTP {status} ")
                 self.assertEqual(results["ferrum-edge"]["status"], "unchanged")
                 self.assertIn("ferrum-migration: error (https://pypi.org/pypi/", out)
+
+    def test_a_malformed_tag_fails_one_product_and_the_batch_finishes(self):
+        migration = tap_common.load_lock("ferrum-migration")
+        edge = tap_common.load_lock("ferrum-edge")
+        newer = f"v{int(migration['version'].split('.')[0]) + 1}.0.0"
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.json"
+            routes = {
+                f"{API}/repos/{migration['repository']}/releases?": [{"tag_name": newer, "id": 1, "html_url": "https://github.com/x"}],
+                # An annotated tag whose object id cannot be part of a URL.
+                f"{API}/repos/{migration['repository']}/git/ref/tags/": {"object": {"type": "tag", "sha": "\u2603"}},
+                f"{API}/repos/{edge['repository']}/releases?": [{"tag_name": edge["tag"]}],
+            }
+            code, _, _, _ = self.run_cli(
+                sync.main,
+                ["--check", "--product", "ferrum-migration", "--product", "ferrum-edge", "--summary", str(summary)],
+                routes,
+            )
+            self.assertEqual(code, 1)
+            results = {r["formula"]: r["status"] for r in json.loads(summary.read_text())}
+            self.assertEqual(results, {"ferrum-migration": "error", "ferrum-edge": "unchanged"})
+
+    def test_malformed_release_data_fails_one_product_and_the_batch_finishes(self):
+        migration = tap_common.load_lock("ferrum-migration")
+        edge = tap_common.load_lock("ferrum-edge")
+        newer = f"v{int(migration['version'].split('.')[0]) + 1}.0.0"
+        for name, answer, error in (
+            ("not JSON", b"<html>busy</html>", r"^https://pypi\.org/pypi/\S+: not valid JSON: "),
+            ("not UTF-8", b'{"info": "\xff"}', r"^https://pypi\.org/pypi/\S+: not valid JSON: "),
+            ("UTF-16", '{"urls": []}'.encode("utf-16"), r"^https://pypi\.org/pypi/\S+: not valid JSON: "),
+            ("NaN", b'{"urls": NaN}', r"^https://pypi\.org/pypi/\S+: not valid JSON: NaN"),
+            ("nested too deeply", b"[" * 200_000, r"^https://pypi\.org/pypi/\S+: not valid JSON: "),
+            ("a list, not an object", [], r"^unexpected failure: AttributeError: "),
+            ("a null URL", {"urls": [{"packagetype": "sdist", "filename": "f", "url": None, "size": 1}]}, r"^PyPI \S+ \S+: sdist url is None"),
+            ("a size in quotes", {"urls": [{"packagetype": "sdist", "filename": "f", "url": "u", "size": "1"}]}, r"^PyPI \S+ \S+: sdist size is '1'"),
+            ("a negative size", {"urls": [{"packagetype": "sdist", "filename": "f", "url": "u", "size": -1}]}, r"^PyPI \S+ \S+: sdist size is -1"),
+            ("an sdist without its digest", {"urls": [{"packagetype": "sdist", "filename": "f", "url": "u", "size": 1}]}, r"^unexpected failure: KeyError: 'digests'"),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                summary = Path(tmp) / "summary.json"
+                routes = {
+                    f"{API}/repos/{migration['repository']}/releases?": [{"tag_name": newer, "id": 1, "html_url": "https://github.com/x"}],
+                    f"{API}/repos/{migration['repository']}/git/ref/tags/": {"object": {"type": "commit", "sha": COMMIT}},
+                    "https://pypi.org/pypi/": answer,
+                    f"{API}/repos/{edge['repository']}/releases?": [{"tag_name": edge["tag"]}],
+                }
+                code, _, _, _ = self.run_cli(
+                    sync.main,
+                    ["--check", "--product", "ferrum-migration", "--product", "ferrum-edge", "--summary", str(summary)],
+                    routes,
+                )
+                self.assertEqual(code, 1)
+                results = {r["formula"]: r for r in json.loads(summary.read_text())}
+                self.assertEqual(results["ferrum-migration"]["status"], "error")
+                self.assertRegex(results["ferrum-migration"]["error"], error)
+                self.assertEqual(results["ferrum-edge"]["status"], "unchanged")
+
+    def test_a_failure_that_quotes_unprintable_upstream_data_is_reported(self):
+        # JSON can spell a lone surrogate, which no UTF-8 stream can print.
+        message = tap_common.failure_message(tap_common.SyncError("describes \ud800, not v1"))
+        self.assertEqual(message, "describes \\ud800, not v1")
+        # Every failure of the batch goes through it, also unexpected shapes.
+        products = {"first": {}, "second": {}}
+        # That includes a corrupt archive or a tag that is not ASCII, which raise what they like.
+        for err in (tap_common.SyncError("bad \ud800"), KeyError("\ud800"), ValueError("x"), EOFError(), tarfile.ReadError("x")):
+            out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+            with self.subTest(err=type(err).__name__), mock.patch.object(sync, "load_products", lambda: products), \
+                    mock.patch.object(sync, "sync_product", side_effect=[err, {"formula": "second", "status": "unchanged"}]), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(sync.main([]), 1)
+                out.flush()
+                self.assertIn(b"second: unchanged", out.buffer.getvalue())
+
+    def test_release_evidence_that_is_not_json_is_a_sync_error(self):
+        product = tap_common.load_products()["ferrum-anvil-cli"]
+        name = product["release_evidence"]["asset"]
+        url = f"https://github.com/{product['repository']}/releases/download/v1/{name}"
+        release = {"tag_name": "v1", "_repository": product["repository"], "assets": [{"name": name, "browser_download_url": url}]}
+        with self.assertRaisesRegex(tap_common.SyncError, f"^{url}: not valid JSON"):
+            sync.load_evidence(FakeFetcher({url: b"<html>busy</html>"}), product, release, "1.0.0", COMMIT, ["any"])
 
     def test_missing_artifact_fails_that_entry_and_verification_continues(self):
         lock = tap_common.load_lock("ferrum-migration")

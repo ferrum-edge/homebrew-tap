@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import lzma
 import os
 import re
 import struct
@@ -18,6 +19,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
@@ -27,8 +29,10 @@ LOCK_DIR = ROOT / "manifests" / "releases"
 FORMULA_DIR = ROOT / "Formula"
 TEMPLATE_DIR = ROOT / "scripts" / "templates"
 
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+# \Z, not $: $ also matches before a trailing newline.
+SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
+# No leading zeros (SemVer 2.0.0 section 2): 01.2.3 would be locked as 1.2.3, which its tag does not name.
+SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\Z", re.ASCII)
 PLATFORMS = ("macos_arm64", "macos_x86_64", "linux_arm64", "linux_x86_64")
 
 # Hosts the scripts may download from. Anything else is refused, so a
@@ -64,11 +68,30 @@ PRODUCT_ERRORS = (SyncError, urllib.error.HTTPError)
 
 
 def failure_message(err: Exception) -> str:
-    """One line for a PRODUCT_ERRORS failure; an HTTPError names its URL."""
+    """One line for a PRODUCT_ERRORS failure; an HTTPError names its URL.
+
+    The text may quote upstream data. Characters that a UTF-8 stream cannot
+    hold (lone surrogates, which JSON can spell) are escaped, so reporting one
+    product's failure never stops the next product.
+    """
     if isinstance(err, urllib.error.HTTPError):
         err.close()
         return f"{err.url}: HTTP {err.code} {err.reason}"
-    return str(err)
+    return str(err).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _refuse_constant(name: str) -> None:
+    raise ValueError(f"{name} is not a JSON number")
+
+
+def parse_json(data: str | bytes, what: str) -> Any:
+    """Parse JSON from outside the tap; anything that is not JSON fails that product only."""
+    try:
+        # json.loads would also accept UTF-16, UTF-32, NaN and Infinity.
+        text = data.decode("utf-8") if isinstance(data, bytes) else data
+        return json.loads(text, parse_constant=_refuse_constant)
+    except (ValueError, RecursionError) as err:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
+        raise SyncError(f"{what}: not valid JSON: {err}") from err
 
 
 def parse_version(text: str) -> tuple[int, int, int]:
@@ -143,19 +166,25 @@ class Fetcher:
 
     def json(self, url: str) -> Any:
         body = self.fetch(url, "application/vnd.github+json", lambda b: b.read_all(MAX_JSON_BYTES, f"response too large: {url}"))
-        return json.loads(body)
+        return parse_json(body, url)
 
     def json_or_none(self, url: str) -> Any:
         try:
-            return self.json(url)
+            data = self.json(url)
         except urllib.error.HTTPError as err:
             if err.code == 404:
                 return None
             raise SyncError(f"{url}: HTTP {err.code}") from err
+        if data is None:  # a literal null is an answer, not a missing resource
+            raise SyncError(f"{url}: unexpected null response")
+        return data
 
     def text(self, url: str) -> str:
         body = self.fetch(url, "application/octet-stream", lambda b: b.read_all(MAX_TEXT_BYTES, f"checksum or evidence file too large: {url}"))
-        return body.decode("utf-8")
+        try:
+            return body.decode("utf-8")
+        except UnicodeDecodeError as err:
+            raise SyncError(f"{url}: not UTF-8 text: {err}") from err
 
     def sha256(self, url: str) -> tuple[str, int]:
         def consume(body: Body) -> tuple[str, int]:
@@ -286,12 +315,12 @@ def write_lock(formula: str, data: dict[str, Any]) -> bool:
 ELF_MAGIC = b"\x7fELF"
 SHT_GNU_VERNEED = 0x6FFFFFFE
 VER_FLG_WEAK = 0x2
-GLIBC_VERSION_RE = re.compile(r"^GLIBC_(\d+(?:\.\d+)+)$")
+GLIBC_VERSION_RE = re.compile(r"^GLIBC_(\d+(?:\.\d+)+)\Z")
 # Version names glibc uses for loader ABI markers rather than symbol sets, with
 # the release that introduced each. Any other GLIBC_* name is refused, so a new
 # marker cannot slip under the floor unnoticed.
 GLIBC_ABI_MARKERS = {"GLIBC_ABI_DT_RELR": (2, 36)}
-GLIBC_FLOOR_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
+GLIBC_FLOOR_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?\Z")
 
 
 def _elf_glibc_versions(data: bytes, what: str) -> set[tuple[int, ...]]:
@@ -400,6 +429,13 @@ def glibc_floor(path: Path) -> str | None:
                     data = handle.read()
                 if data[:4] == ELF_MAGIC:
                     found |= _elf_glibc_versions(data, f"{path.name}:{member.name}")
+            # tarfile stops at the end-of-archive marker. Read on to the end of the
+            # file, so that a compressed stream that was cut off there is refused.
+            try:
+                while archive.fileobj.read(1 << 20):
+                    pass
+            except (OSError, EOFError, lzma.LZMAError, zlib.error) as err:
+                raise SyncError(f"{path.name}: damaged archive ({err})") from err
     else:
         raise SyncError(f"{path.name}: neither an ELF executable nor a tar archive")
     if not found:

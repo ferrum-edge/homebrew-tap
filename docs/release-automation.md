@@ -6,7 +6,8 @@ Runs daily (09:23 UTC), on demand, and on a `repository_dispatch` of type `ferru
 (`client_payload.formula` optional). For each product, in parallel:
 
 1. **Resolve** (read-only token): `sync-releases.py --product X` lists the stable releases and
-   compares the highest version with the lock.
+   compares the highest version with the lock. It reads the whole release list; if the list fills
+   100 pages, or a matching tag is not a canonical `X.Y.Z` version (`v01.2.3`), the job fails.
    - Lower than the lock: it refuses the regression and the job fails.
    - Equal to the lock: it reports `unchanged` and stops. It does not look at the locked release
      again, so this run does not notice a moved tag or a replaced asset. The CI job *Verify upstream
