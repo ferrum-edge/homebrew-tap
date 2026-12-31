@@ -1,11 +1,11 @@
 {
-  "commit": "c8e055029f2039feb5ded97f72843b392574e732",
+  "commit": "900a7b1cebe7e187d0dae33f0ada2cc815c3489d",
   "formula": "ferrum-migration",
   "kind": "pypi-sdist",
   "release": {
-    "id": 503710580,
-    "published_at": "2026-12-30T09:40:39Z",
-    "url": "https://github.com/ferrum-edge/ferrum-migration/releases/tag/v1.6.0"
+    "id": 505926556,
+    "published_at": "2026-12-31T23:17:50Z",
+    "url": "https://github.com/ferrum-edge/ferrum-migration/releases/tag/v1.7.0"
   },
   "repository": "ferrum-edge/ferrum-migration",
   "resources": [
@@ -27,12 +27,12 @@
     }
   ],
   "source": {
-    "filename": "ferrum_migration-1.6.0.tar.gz",
+    "filename": "ferrum_migration-1.7.0.tar.gz",
     "github_release_match": true,
-    "sha256": "b2a06c9d66686e7c57fc686af035f918540d02655355c309f7e6d59b6044603e",
-    "size": 817606,
-    "url": "https://files.pythonhosted.org/packages/11/91/27f417ed16aaa5c82afa9d7cdf3fb4bb29bad7807b84eddf9f1729973a40/ferrum_migration-1.6.0.tar.gz"
+    "sha256": "c6b1071b3858f59dad0f92b979f61da253d66ea40981733e1c04349271e16ca5",
+    "size": 847091,
+    "url": "https://files.pythonhosted.org/packages/d4/8a/092344eb422327cc06dbd413f560b7cd108e56b50a6a7afc1ce53d918710/ferrum_migration-1.7.0.tar.gz"
   },
-  "tag": "v1.6.0",
-  "version": "1.6.0"
+  "tag": "v1.7.0",
+  "version": "1.7.0"
 }
