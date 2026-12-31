@@ -184,14 +184,13 @@ def edge_routes(releases_and_routes, commit=COMMIT):
 
 class TempLockDir(unittest.TestCase):
     def setUp(self):
+        # Cleanups, not tearDown: they also run when a subclass's setUp fails later on.
         self.tmp = Path(tempfile.mkdtemp())
-        self._saved = (tap_common.LOCK_DIR,)
-        tap_common.LOCK_DIR = self.tmp
+        self.addCleanup(shutil.rmtree, self.tmp)
+        patcher = mock.patch.object(tap_common, "LOCK_DIR", self.tmp)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.products = tap_common.load_products()
-
-    def tearDown(self):
-        (tap_common.LOCK_DIR,) = self._saved
-        shutil.rmtree(self.tmp)
 
     def run_sync(self, routes, *, verify=False, product="ferrum-edge"):
         fetcher = FakeFetcher(routes)
@@ -457,6 +456,207 @@ class SyncTests(TempLockDir):
         release["assets"][0]["browser_download_url"] = "https://evil.example.com/x"
         with self.assertRaisesRegex(tap_common.SyncError, "non-allowlisted"):
             self.run_sync(edge_routes([(release, routes)]))
+
+    def test_rejects_an_asset_that_is_listed_twice_or_still_uploading(self):
+        name = "ferrum-edge-linux-x86_64"
+        for label, change, message in (
+            ("duplicate", lambda assets, asset: assets.append(dict(asset)), "expected exactly one asset named .* found 2"),
+            ("partial upload", lambda assets, asset: asset.update(state="starter"), "asset upload is not complete"),
+        ):
+            for target in (name, name + ".sha256"):
+                with self.subTest(case=label, asset=target):
+                    release, routes = edge_release("1.2.0")
+                    change(release["assets"], next(a for a in release["assets"] if a["name"] == target))
+                    with self.assertRaisesRegex(tap_common.SyncError, message):
+                        self.run_sync(edge_routes([(release, routes)]))
+                    self.assertIsNone(tap_common.load_lock("ferrum-edge"))
+
+    def test_rejects_an_asset_url_of_another_repository_or_tag(self):
+        # The host is allowlisted, and the digests agree, but the formula would download from elsewhere.
+        name = "ferrum-edge-linux-x86_64"
+        for location in ("someone-else/ferrum-edge/releases/download/v1.2.0", "ferrum-edge/ferrum-edge/releases/download/v1.1.0",
+                         "ferrum-edge/ferrum-edge/releases/latest/download"):
+            with self.subTest(location=location):
+                release, routes = edge_release("1.2.0")
+                asset = next(a for a in release["assets"] if a["name"] == name)
+                asset["browser_download_url"] = f"https://github.com/{location}/{name}"
+                with self.assertRaisesRegex(tap_common.SyncError, "non-allowlisted download URL"):
+                    self.run_sync(edge_routes([(release, routes)]))
+                self.assertIsNone(tap_common.load_lock("ferrum-edge"))
+
+    def test_required_attestations_refuse_a_release_without_them(self):
+        product = copy.deepcopy(self.products["ferrum-edge"])
+        product["attestations"] = "required"
+        self.products["ferrum-edge"] = product
+        release, extra = edge_release("1.2.0")
+        routes = edge_routes([(release, extra)])
+        digests = [asset["digest"] for asset in release["assets"] if not asset["name"].endswith(".sha256")]
+        for digest in digests:
+            routes[f"{API}/repos/ferrum-edge/ferrum-edge/attestations/{digest}?per_page=1"] = {"attestations": [{}]}
+        last = f"{API}/repos/ferrum-edge/ferrum-edge/attestations/{digests[-1]}?per_page=1"
+        for label, answer in (("no record", None), ("empty list", {"attestations": []})):
+            with self.subTest(case=label), self.assertRaisesRegex(tap_common.SyncError, "no GitHub artifact attestation"):
+                self.run_sync({**{url: value for url, value in routes.items() if url != last}, **({last: answer} if answer else {})})
+            self.assertIsNone(tap_common.load_lock("ferrum-edge"))
+        self.run_sync(routes)
+        self.assertEqual({a["attested"] for a in tap_common.load_lock("ferrum-edge")["artifacts"].values()}, {True})
+
+    def test_the_newest_release_is_found_past_the_first_page(self):
+        # Another product's tags can fill a page of the shared release list.
+        routes = edge_routes([edge_release("1.2.0")])
+        base = f"{API}/repos/ferrum-edge/ferrum-edge/releases?per_page=100&page="
+        routes[base + "2"] = routes[base + "1"]
+        routes[base + "1"] = [{"tag_name": f"anvil-v1.0.{n}"} for n in range(100)]
+        self.run_sync(routes)
+        self.assertEqual(tap_common.load_lock("ferrum-edge")["version"], "1.2.0")
+        routes[base + "1"] = {"message": "API rate limit exceeded"}
+        with self.assertRaisesRegex(tap_common.SyncError, "unexpected releases response"):
+            self.run_sync(routes)
+
+    def with_bottle(self):
+        self.run_sync(edge_routes([edge_release("1.2.0")]))
+        lock = tap_common.load_lock("ferrum-edge")
+        lock["bottle"] = {
+            "version": "1.2.0",
+            "root_url": "https://github.com/ferrum-edge/homebrew-tap/releases/download/ferrum-edge-1.2.0",
+            "rebuild": 0,
+            "files": {"arm64_tahoe": {"cellar": "any_skip_relocation", "filename": "ferrum-edge-1.2.0.arm64_tahoe.bottle.tar.gz", "sha256": "1" * 64}},
+        }
+        tap_common.write_lock("ferrum-edge", lock)
+        return lock["bottle"]
+
+    def test_a_version_bump_drops_the_bottles_of_the_old_version(self):
+        self.with_bottle()
+        result, _ = self.run_sync(edge_routes([edge_release("1.3.0"), edge_release("1.2.0")]))
+        self.assertEqual((result["status"], result["from"], result["to"]), ("updated", "1.2.0", "1.3.0"))
+        lock = tap_common.load_lock("ferrum-edge")
+        self.assertEqual(lock["version"], "1.3.0")
+        self.assertNotIn("bottle", lock)
+
+    def test_relock_keeps_the_recorded_bottles(self):
+        bottle = self.with_bottle()
+        lock = tap_common.load_lock("ferrum-edge")
+        lock["release"]["published_at"] = "stale"
+        tap_common.write_lock("ferrum-edge", lock)
+        fetcher = FakeFetcher(edge_routes([edge_release("1.2.0")]))
+        result = sync.sync_product(fetcher, "ferrum-edge", self.products["ferrum-edge"], verify=False, write=True, relock=True)
+        self.assertEqual(result["status"], "relocked")
+        relocked = tap_common.load_lock("ferrum-edge")
+        self.assertEqual(relocked["release"]["published_at"], "2026-12-01T00:00:00Z", "the lock was rewritten")
+        self.assertEqual(relocked["bottle"], bottle)
+
+    def test_check_reports_an_update_without_writing_and_a_failure_outranks_it(self):
+        self.run_sync(edge_routes([edge_release("1.2.0")]))
+        before = tap_common.lock_path("ferrum-edge").read_text()
+        routes = edge_routes([edge_release("1.3.0")])
+        products = {"broken": {**self.products["ferrum-edge"], "repository": "ferrum-edge/broken"}, "ferrum-edge": self.products["ferrum-edge"]}
+        for argv, expected in ((["--product", "ferrum-edge"], 3), ([], 1)):
+            out = io.StringIO()
+            with self.subTest(argv=argv), mock.patch.object(sync, "load_products", lambda: products), \
+                    mock.patch.object(sync, "Fetcher", lambda: FakeFetcher(routes)), contextlib.redirect_stdout(out):
+                self.assertEqual(sync.main(["--check", *argv]), expected)
+                self.assertIn("ferrum-edge: updated 1.2.0 -> 1.3.0", out.getvalue())
+                self.assertEqual("broken: error" in out.getvalue(), expected == 1)
+            self.assertEqual(tap_common.lock_path("ferrum-edge").read_text(), before)
+
+
+class TagCommitTests(unittest.TestCase):
+    REPO = "ferrum-edge/ferrum-edge"
+
+    def resolve(self, *objects):
+        """tag_commit over a ref that points at objects[0]; each tag object points at the next."""
+        routes = {f"{API}/repos/{self.REPO}/git/ref/tags/v1.2.0": {"object": objects[0]}}
+        for current, following in zip(objects, objects[1:]):
+            routes[f"{API}/repos/{self.REPO}/git/tags/{current['sha']}"] = {"object": following}
+        return sync.tag_commit(FakeFetcher(routes), self.REPO, "v1.2.0")
+
+    def test_an_annotated_tag_resolves_to_its_commit_not_to_the_tag_object(self):
+        commit = {"type": "commit", "sha": COMMIT}
+        self.assertEqual(self.resolve({"type": "tag", "sha": "b" * 40}, commit), COMMIT)
+        self.assertEqual(self.resolve({"type": "tag", "sha": "b" * 40}, {"type": "tag", "sha": "c" * 40}, commit), COMMIT)
+
+    def test_a_tag_without_a_valid_commit_is_refused(self):
+        loop = {"type": "tag", "sha": "b" * 40}
+        for label, objects, message in (
+            ("tree", ({"type": "tree", "sha": COMMIT},), "tag points at a tree"),
+            ("annotated blob", (loop, {"type": "blob", "sha": COMMIT}), "tag points at a blob"),
+            ("tag of itself", (loop, loop), "tag chain too deep"),
+            ("short id", ({"type": "commit", "sha": "a" * 7},), "invalid commit id"),
+            ("path in the id", ({"type": "commit", "sha": "../" + "a" * 37},), "invalid commit id"),
+        ):
+            with self.subTest(case=label), self.assertRaisesRegex(tap_common.SyncError, message):
+                self.resolve(*objects)
+
+
+class PypiSdistTests(TempLockDir):
+    """ferrum-migration: PyPI, the GitHub release asset and its SHA256SUMS must name the same bytes."""
+
+    REPO = "ferrum-edge/ferrum-migration"
+    NAME = "ferrum_migration-1.2.0.tar.gz"
+    DIGEST = "1" * 64
+
+    def sdist(self, name, digest, **fields):
+        return {"packagetype": "sdist", "filename": name, "url": f"https://files.pythonhosted.org/{name}",
+                "digests": {"sha256": digest}, "size": 10, "yanked": False, **fields}
+
+    def setUp(self):
+        super().setUp()
+        base = f"https://github.com/{self.REPO}/releases/download/v1.2.0"
+        self.asset = {"name": self.NAME, "digest": f"sha256:{self.DIGEST}", "browser_download_url": f"{base}/{self.NAME}"}
+        sums = {"name": "SHA256SUMS", "browser_download_url": f"{base}/SHA256SUMS"}
+        self.release = {"id": 1, "tag_name": "v1.2.0", "html_url": "https://github.com/x", "assets": [self.asset, sums]}
+        self.sums = sums["browser_download_url"]
+        self.migration = "https://pypi.org/pypi/ferrum-migration/1.2.0/json"
+        self.routes = {
+            f"{API}/repos/{self.REPO}/releases?per_page=100&page=1": [self.release],
+            f"{API}/repos/{self.REPO}/git/ref/tags/v1.2.0": {"object": {"type": "commit", "sha": COMMIT}},
+            self.sums: f"{self.DIGEST}  {self.NAME}\n",
+            # A wheel beside the sdist must not be picked.
+            self.migration: {"urls": [{"packagetype": "bdist_wheel"}, self.sdist(self.NAME, self.DIGEST)]},
+        }
+        for res in self.products["ferrum-migration"]["python_resources"]:
+            url = f"https://pypi.org/pypi/{res['pypi_project']}/{res['version']}/json"
+            self.routes[url] = {"urls": [self.sdist(f"{res['name']}.tar.gz", "2" * 64)]}
+            self.resource = url
+
+    def refuse(self, message):
+        with self.assertRaisesRegex(tap_common.SyncError, message):
+            self.run_sync(self.routes, product="ferrum-migration")
+        self.assertIsNone(tap_common.load_lock("ferrum-migration"))
+
+    def test_an_sdist_that_all_three_sources_agree_on_is_locked(self):
+        self.run_sync(self.routes, product="ferrum-migration")
+        lock = tap_common.load_lock("ferrum-migration")
+        self.assertEqual((lock["source"]["filename"], lock["source"]["sha256"]), (self.NAME, self.DIGEST))
+        self.assertIs(lock["source"]["github_release_match"], True)
+        self.assertEqual([r["name"] for r in lock["resources"]], ["pyyaml", "setuptools"])
+
+    def test_pypi_bytes_that_differ_from_the_github_asset_are_refused(self):
+        self.asset["digest"] = f"sha256:{'9' * 64}"
+        self.refuse("PyPI and GitHub release digests differ")
+
+    def test_pypi_bytes_that_differ_from_the_published_manifest_are_refused(self):
+        self.routes[self.sums] = f"{'9' * 64}  {self.NAME}\n"
+        self.refuse("SHA256SUMS does not match PyPI")
+
+    def test_an_sdist_missing_from_the_github_release_is_refused(self):
+        self.release["assets"].remove(self.asset)
+        self.refuse("expected exactly one asset named")
+
+    def test_yanked_missing_or_ambiguous_sdists_are_refused(self):
+        for url, label in ((self.migration, "product"), (self.resource, "resource")):
+            good = self.routes[url]
+            sdist = good["urls"][-1]
+            for urls, message in (
+                ([{**sdist, "yanked": True}], "sdist is yanked"),
+                ([{"packagetype": "bdist_wheel"}], "expected one sdist, found 0"),
+                ([sdist, sdist], "expected one sdist, found 2"),
+                ([{**sdist, "digests": {"sha256": "abc"}}], "not a SHA-256"),
+            ):
+                with self.subTest(package=label, message=message):
+                    self.routes[url] = {"urls": urls}
+                    self.refuse(message)
+            self.routes[url] = good
 
 
 class GlibcFloorTests(TempLockDir):
@@ -780,6 +980,24 @@ class ManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(tap_common.SyncError, "release check is 'fail'"):
             sync.check_anvil_evidence(evidence, commit="c" * 40, **kwargs)
 
+    def test_anvil_evidence_of_another_release_is_refused(self):
+        evidence = {
+            "format": "anvil-release-evidence",
+            "release": {"tag": "anvil-v1.0.0", "version": "1.0.0"},
+            "source": {"repository": "ferrum-edge/ferrum-anvil", "commit": "c" * 40},
+            "targets": [{"target": "aarch64-apple-darwin", "release_check": {"result": "pass"}}],
+        }
+        kwargs = dict(repository="ferrum-edge/ferrum-anvil", tag="anvil-v1.0.0", version="1.0.0", commit="c" * 40, targets=["aarch64-apple-darwin"])
+        for change, message in (
+            ({"format": "something-else"}, "unexpected format"),
+            ({"release": {"tag": "anvil-v0.9.0", "version": "1.0.0"}}, "describes anvil-v0.9.0, not anvil-v1.0.0"),
+            ({"release": {"tag": "anvil-v1.0.0", "version": "0.9.0"}}, "release-evidence.json describes"),
+            ({"source": {"repository": "someone-else/ferrum-anvil", "commit": "c" * 40}}, "different repository"),
+            ({"targets": [{"target": "aarch64-apple-darwin"}]}, "release check is None"),
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(tap_common.SyncError, message):
+                sync.check_anvil_evidence({**evidence, **change}, **kwargs)
+
     def test_anvil_evidence_must_name_the_admitted_bytes(self):
         name = "anvil-cli-1.0.0-aarch64-apple-darwin.tar.gz"
         evidence = {
@@ -990,6 +1208,55 @@ class GenerateTests(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+class GenerateCommandTests(TempLockDir):
+    """generate-formulae.py as CI (`--check`) and the sync workflow run it, on a scratch Formula directory."""
+
+    def setUp(self):
+        super().setUp()
+        self.formulae = self.tmp / "Formula"
+        patcher = mock.patch.object(generate, "FORMULA_DIR", self.formulae)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.lock = json.loads((ROOT / "manifests" / "releases" / "ferrum-edge.json").read_text())
+        tap_common.write_lock("ferrum-edge", self.lock)
+        self.path = self.formulae / "ferrum-edge.rb"
+        self.assertEqual(self.run_cli()[0], 0)
+        self.rendered = self.path.read_text()
+
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = generate.main(["--product", "ferrum-edge", *argv])
+        return code, err.getvalue()
+
+    def test_check_fails_on_a_hand_edited_or_missing_formula_and_leaves_it_alone(self):
+        self.assertEqual(self.run_cli("--check"), (0, ""))
+        edited = self.rendered.replace(self.lock["artifacts"]["linux_x86_64"]["sha256"], "0" * 64)
+        self.assertNotEqual(edited, self.rendered)
+        self.path.write_text(edited)
+        code, err = self.run_cli("--check")
+        self.assertEqual(code, 1)
+        self.assertIn(f'-      sha256 "{"0" * 64}"', err)
+        self.assertEqual(self.path.read_text(), edited)
+        self.path.unlink()
+        self.assertEqual(self.run_cli("--check")[0], 1)
+        self.assertFalse(self.path.exists())
+
+    def test_a_lock_that_cannot_be_rendered_keeps_the_committed_formula(self):
+        for label, change in (
+            ("another formula's lock", {"formula": "ferrum-migration"}),
+            ("prerelease", {"version": "9.9.9-rc.1"}),
+            ("stale bottles", {"bottle": {"version": "0.0.1"}}),
+            ("unrendered resources", {"resources": [{"name": "x", "url": "https://github.com/x", "sha256": "1" * 64}]}),
+        ):
+            with self.subTest(case=label):
+                tap_common.write_lock("ferrum-edge", {**self.lock, **change})
+                code, err = self.run_cli()
+                self.assertEqual(code, 1)
+                self.assertIn("ferrum-edge: error: ", err)
+                self.assertEqual(self.path.read_text(), self.rendered)
+
+
 GUARD_PROBE = r"""
 require "json"
 require "tmpdir"
@@ -1169,6 +1436,71 @@ class RecordBottleTests(unittest.TestCase):
         for rebuild, suffix in ((-1, ".-1"), ("1", ".1"), (1.0, ".1"), (True, ".1"), (None, "")):
             with self.subTest(rebuild=rebuild), self.assertRaisesRegex(tap_common.SyncError, "non-negative integer"):
                 self.collect_one(rebuild, suffix)
+
+
+class RecordCommandTests(TempLockDir):
+    """record-bottles.py as the publish job runs it, on a scratch lock."""
+
+    NAME = "ferrum-gitforgeops"
+    ROOT_URL = "https://github.com/ferrum-edge/homebrew-tap/releases/download/ferrum-gitforgeops-1.2.0"
+
+    def setUp(self):
+        super().setUp()
+        tap_common.write_lock(self.NAME, {"formula": self.NAME, "version": "1.2.0"})
+
+    def bottle(self, tag, digit, *, rebuild=0):
+        suffix = f".{rebuild}" if rebuild else ""
+        entry = {"filename": f"{self.NAME}-1.2.0.{tag}.bottle{suffix}.tar.gz", "sha256": digit * 64}
+        path = self.tmp / f"{tag}.bottle-json"
+        path.write_text(json.dumps({self.NAME: {"formula": {"pkg_version": "1.2.0"}, "bottle": {"rebuild": rebuild, "cellar": "any", "tags": {tag: entry}}}}))
+        return path
+
+    def run_cli(self, *paths, root_url=ROOT_URL, formula=NAME):
+        """Return the exit code and the recorded {tag: first digit of its digest}; keep stderr in self.err."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            try:
+                code = record.main([formula, "--root-url", root_url, *map(str, paths)])
+            except SystemExit as exit_:
+                code = exit_.code
+        self.err = err.getvalue()
+        files = tap_common.load_lock(self.NAME).get("bottle", {}).get("files", {})
+        return code, {tag: entry["sha256"][0] for tag, entry in files.items()}
+
+    def test_bottles_of_one_release_accumulate(self):
+        self.assertEqual(self.run_cli(self.bottle("arm64_tahoe", "1")), (0, {"arm64_tahoe": "1"}))
+        self.assertEqual(self.run_cli(self.bottle("x86_64_linux", "2")), (0, {"arm64_tahoe": "1", "x86_64_linux": "2"}))
+
+    def test_bottles_of_another_rebuild_release_or_version_are_not_carried_over(self):
+        # They share one root_url and rebuild in the formula, so a kept entry would name a file that does not exist.
+        for label, change, options, rebuild in (
+            ("rebuild", {}, {}, 1),
+            ("root URL", {}, {"root_url": self.ROOT_URL + "-2"}, 0),
+            ("version", {"version": "1.1.0"}, {}, 0),
+        ):
+            with self.subTest(case=label):
+                tap_common.write_lock(self.NAME, {"formula": self.NAME, "version": "1.2.0"})
+                self.run_cli(self.bottle("arm64_tahoe", "1"))
+                lock = tap_common.load_lock(self.NAME)
+                lock["bottle"].update(change)
+                tap_common.write_lock(self.NAME, lock)
+                self.assertEqual(self.run_cli(self.bottle("x86_64_linux", "2", rebuild=rebuild), **options), (0, {"x86_64_linux": "2"}))
+                self.assertEqual(tap_common.load_lock(self.NAME)["bottle"]["rebuild"], rebuild)
+
+    def test_refused_bottles_leave_the_lock_unchanged(self):
+        before = tap_common.lock_path(self.NAME).read_text()
+        good = self.bottle("arm64_tahoe", "1")
+        for label, paths, options, code, message in (
+            ("another host", (good,), {"root_url": "https://evil.example/ferrum-edge/homebrew-tap/releases/download/x"}, 2, "must be hosted on this tap"),
+            ("another repository", (good,), {"root_url": "https://github.com/someone-else/homebrew-tap/releases/download/x"}, 2, "must be hosted on this tap"),
+            ("unknown formula", (good,), {"formula": "ferrum-nope"}, 2, "ferrum-nope does not render bottles"),
+            ("mixed rebuilds", (good, self.bottle("x86_64_linux", "2", rebuild=1)), {}, 1, "bottles disagree on rebuild number"),
+            ("bad digest", (self.bottle("sequoia", "z"),), {}, 1, "bad digest for sequoia"),
+        ):
+            with self.subTest(case=label):
+                self.assertEqual(self.run_cli(*paths, **options), (code, {}))
+                self.assertIn(message, self.err)
+                self.assertEqual(tap_common.lock_path(self.NAME).read_text(), before)
 
 
 class OfflineOpener:
