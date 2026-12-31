@@ -491,6 +491,20 @@ class GlibcFloorTests(TempLockDir):
             archive.addfile(link)
         self.assertEqual(tap_common.glibc_floor(self.write("cli.tar.gz", buffer.getvalue())), "2.41")
 
+    def test_an_archive_cut_off_after_its_last_member_is_refused(self):
+        elf = make_elf(ANVIL_LIKE_NEEDS)
+        for compression in ("gz", "xz", "bz2"):
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode=f"w:{compression}") as archive:
+                info = tarfile.TarInfo("anvil")
+                info.size = len(elf)
+                archive.addfile(info, io.BytesIO(elf))
+            whole = buffer.getvalue()
+            with self.subTest(compression):
+                self.assertEqual(tap_common.glibc_floor(self.write(f"whole.tar.{compression}", whole)), "2.38")
+                with self.assertRaisesRegex(tap_common.SyncError, "damaged archive"):
+                    tap_common.glibc_floor(self.write(f"cut.tar.{compression}", whole[:-1]))
+
     def test_loader_abi_markers_count_and_unknown_glibc_names_are_refused(self):
         relr = [("libc.so.6", [("GLIBC_2.34", 0), ("GLIBC_ABI_DT_RELR", 0)]), ("libstdc++.so.6", [("GLIBCXX_3.4.32", 0)])]
         self.assertEqual(tap_common.glibc_floor(self.write("relr", make_elf(relr))), "2.36")
@@ -1310,6 +1324,27 @@ class BatchFailureTests(unittest.TestCase):
                 self.assertRegex(results["ferrum-migration"]["error"], rf"^https://pypi\.org/pypi/\S+: HTTP {status} ")
                 self.assertEqual(results["ferrum-edge"]["status"], "unchanged")
                 self.assertIn("ferrum-migration: error (https://pypi.org/pypi/", out)
+
+    def test_a_malformed_tag_fails_one_product_and_the_batch_finishes(self):
+        migration = tap_common.load_lock("ferrum-migration")
+        edge = tap_common.load_lock("ferrum-edge")
+        newer = f"v{int(migration['version'].split('.')[0]) + 1}.0.0"
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.json"
+            routes = {
+                f"{API}/repos/{migration['repository']}/releases?": [{"tag_name": newer, "id": 1, "html_url": "https://github.com/x"}],
+                # An annotated tag whose object id cannot be part of a URL.
+                f"{API}/repos/{migration['repository']}/git/ref/tags/": {"object": {"type": "tag", "sha": "\u2603"}},
+                f"{API}/repos/{edge['repository']}/releases?": [{"tag_name": edge["tag"]}],
+            }
+            code, _, _, _ = self.run_cli(
+                sync.main,
+                ["--check", "--product", "ferrum-migration", "--product", "ferrum-edge", "--summary", str(summary)],
+                routes,
+            )
+            self.assertEqual(code, 1)
+            results = {r["formula"]: r["status"] for r in json.loads(summary.read_text())}
+            self.assertEqual(results, {"ferrum-migration": "error", "ferrum-edge": "unchanged"})
 
     def test_malformed_release_data_fails_one_product_and_the_batch_finishes(self):
         migration = tap_common.load_lock("ferrum-migration")

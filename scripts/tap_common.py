@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import lzma
 import os
 import re
 import struct
@@ -18,6 +19,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
@@ -427,6 +429,13 @@ def glibc_floor(path: Path) -> str | None:
                     data = handle.read()
                 if data[:4] == ELF_MAGIC:
                     found |= _elf_glibc_versions(data, f"{path.name}:{member.name}")
+            # tarfile stops at the end-of-archive marker. Read on to the end of the
+            # file, so that a compressed stream that was cut off there is refused.
+            try:
+                while archive.fileobj.read(1 << 20):
+                    pass
+            except (OSError, EOFError, lzma.LZMAError, zlib.error) as err:
+                raise SyncError(f"{path.name}: damaged archive ({err})") from err
     else:
         raise SyncError(f"{path.name}: neither an ELF executable nor a tar archive")
     if not found:
