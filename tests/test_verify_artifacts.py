@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -232,6 +233,71 @@ class ArtifactBytesTests(unittest.TestCase):
                     self.assertIn(message, err)
                     self.assertNotIn("OK", out)
                     self.assertEqual(self.attested, [], "nothing unverified reaches the attestation check")
+
+
+GH_STUB = """#!/bin/sh
+printf '%s\\n' "$@" > "$GH_RECORD"
+if [ "$GH_EXIT" != 0 ]; then echo "no matching attestation" >&2; fi
+exit "$GH_EXIT"
+"""
+
+
+class AttestationCommandTests(unittest.TestCase):
+    """verify_attestation itself, against a stub `gh` that records its arguments."""
+
+    REPOSITORY, TAG, COMMIT = "ferrum-edge/ferrum-edge", "v9.9.9", "a" * 40
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.record = self.tmp / "record"
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+
+    def install_gh(self):
+        gh = self.bin / "gh"
+        gh.write_text(GH_STUB)
+        gh.chmod(0o755)
+
+    def verify(self, *extra, exit_code=0):
+        env = {"PATH": str(self.bin), "GH_RECORD": str(self.record), "GH_EXIT": str(exit_code)}
+        with mock.patch.dict(os.environ, env):
+            verify.verify_attestation(self.tmp / "artifact", self.REPOSITORY, self.TAG, self.COMMIT, *extra)
+        return self.record.read_text().splitlines()
+
+    def test_the_attestation_is_bound_to_the_repository_tag_and_commit(self):
+        self.install_gh()
+        command = ["attestation", "verify", str(self.tmp / "artifact"), "--repo", self.REPOSITORY,
+                   "--source-ref", "refs/tags/v9.9.9", "--source-digest", self.COMMIT]
+        self.assertEqual(self.verify(), command)
+        workflow = "ferrum-edge/ferrum-edge/.github/workflows/release.yml"
+        self.assertEqual(self.verify(workflow), [*command, "--signer-workflow", workflow])
+
+    def test_a_refused_attestation_is_an_error_with_the_reason(self):
+        self.install_gh()
+        with self.assertRaisesRegex(tap_common.SyncError, "attestation verification failed: no matching attestation"):
+            self.verify(exit_code=1)
+
+    def test_a_missing_gh_is_an_error_not_a_skip(self):
+        with self.assertRaisesRegex(tap_common.SyncError, "gh CLI is required"):
+            self.verify()
+
+    def test_the_cli_fails_an_artifact_whose_attestation_is_refused(self):
+        self.install_gh()
+        body = b"artifact bytes"
+        item = {"asset": "edge", "url": "https://github.com/a", "sha256": hashlib.sha256(body).hexdigest(), "size": len(body), "attested": True}
+        lock = {"repository": self.REPOSITORY, "tag": self.TAG, "commit": self.COMMIT, "artifacts": {"linux_x86_64": item}}
+        (self.tmp / "ferrum-edge.json").write_text(json.dumps(lock))
+        for exit_code, expected in ((0, 0), (1, 1)):
+            out, err = io.StringIO(), io.StringIO()
+            env = {"PATH": str(self.bin), "GH_RECORD": str(self.record), "GH_EXIT": str(exit_code)}
+            with self.subTest(gh=exit_code), mock.patch.dict(os.environ, env), \
+                    mock.patch.object(tap_common, "LOCK_DIR", self.tmp), \
+                    mock.patch.object(tap_common.Fetcher, "fetch", lambda _, url, accept, consume: consume(io.BytesIO(body))), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(verify.main(["--product", "ferrum-edge"]), expected)
+                self.assertEqual("(attestation verified)" in out.getvalue(), expected == 0)
+                self.assertEqual("FAILED: attestation verification failed" in err.getvalue(), expected == 1)
 
 
 if __name__ == "__main__":

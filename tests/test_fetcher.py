@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import socket
 import struct
 import sys
@@ -18,6 +19,9 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.request
+import urllib.response
+from email.message import Message
 from pathlib import Path
 from unittest import mock
 
@@ -91,6 +95,10 @@ class FetcherRetryTests(unittest.TestCase):
             patcher = mock.patch(f"tap_common.{target}", lambda *args: None)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # A proxy from the environment or the system settings would take the loopback requests off this machine.
+        patcher = mock.patch("urllib.request.getproxies", dict)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.fetcher = tap_common.Fetcher(token="", retries=3)
 
     def serve(self, *behaviours: str, body: bytes = BODY) -> Server:
@@ -212,6 +220,16 @@ class FetcherRetryTests(unittest.TestCase):
         self.assertIsNone(self.fetcher.json_or_none(server.url))
         self.assertEqual(server.connections(), 1)
 
+    def test_only_not_found_reads_as_an_absent_optional_resource(self):
+        # sync-releases asks json_or_none whether an attestation exists: an outage must fail the
+        # product, not record "no attestation".
+        for behaviours, message in ((("http-503",) * 3, "could not fetch"), (("http-410",), "HTTP 410")):
+            with self.subTest(behaviours=behaviours):
+                server = self.serve(*behaviours)
+                with self.assertRaisesRegex(tap_common.SyncError, message):
+                    self.fetcher.json_or_none(server.url)
+                self.assertEqual(server.connections(), len(behaviours))
+
     def test_size_cap_is_not_retried(self):
         server = self.serve("ok", body=b"x" * 64)
         with mock.patch("tap_common.MAX_TEXT_BYTES", 16):
@@ -228,6 +246,85 @@ class FetcherRetryTests(unittest.TestCase):
             with self.assertRaisesRegex(tap_common.SyncError, "too large"):
                 self.fetcher.text(server.url)
         self.assertEqual(server.connections(), 1)
+
+
+class FakeHTTPS(urllib.request.HTTPSHandler):
+    """Answers https requests from `redirects` (URL to Location) or with an empty 200."""
+
+    def __init__(self, redirects: dict[str, str]) -> None:
+        super().__init__()
+        self.redirects = redirects
+        self.requests: list[tuple[str, str | None]] = []
+        self.answers: list[urllib.response.addinfourl] = []
+
+    def https_open(self, req):
+        self.requests.append((req.full_url, req.get_header("Authorization")))
+        headers = Message()
+        location = self.redirects.get(req.full_url)
+        if location:
+            headers["Location"] = location
+        answer = urllib.response.addinfourl(io.BytesIO(b"{}"), headers, req.full_url, 302 if location else 200)
+        answer.msg = "Found" if location else "OK"
+        self.answers.append(answer)
+        return answer
+
+
+class NoHTTP(urllib.request.HTTPHandler):
+    """Fails the test, before any connection, when a plain http request gets past the allowlist."""
+
+    def http_open(self, req):
+        raise AssertionError(f"plain http request: {req.full_url}")
+
+
+class TokenAndAllowlistTests(unittest.TestCase):
+    """The real allowlist and redirect handler; the connections are replaced, and no proxy is looked up."""
+
+    def fetch(self, url: str, redirects: dict[str, str] | None = None) -> list[tuple[str, str | None]]:
+        """Fetch url with a token; return each (URL, Authorization header) that was sent."""
+        self.https = FakeHTTPS(redirects or {})
+        build = urllib.request.build_opener
+        offline = (urllib.request.ProxyHandler({}), NoHTTP(), self.https)
+        try:
+            with mock.patch.object(tap_common.urllib.request, "build_opener", lambda *handlers: build(*handlers, *offline)):
+                tap_common.Fetcher(token="test-token", retries=1).sha256(url)
+        finally:
+            for answer in self.https.answers:
+                answer.close()
+        return self.https.requests
+
+    def test_the_token_is_sent_to_the_github_api_only(self):
+        api = "https://api.github.com/repos/x/y/releases"
+        self.assertEqual(self.fetch(api), [(api, "Bearer test-token")])
+        for url in ("https://github.com/x/y/releases/download/v1/a", "https://pypi.org/pypi/x/json", "https://registry.npmjs.org/x"):
+            with self.subTest(url=url):
+                self.assertEqual(self.fetch(url), [(url, None)])
+
+    def test_the_token_does_not_follow_a_redirect(self):
+        api, target = "https://api.github.com/repos/x/y/tarball/v1", "https://codeload.github.com/x/y/legacy.tar.gz/v1"
+        self.assertEqual(self.fetch(api, {api: target}), [(api, "Bearer test-token"), (target, None)])
+
+    def test_a_later_redirect_off_the_allowlist_is_never_requested(self):
+        first, second = "https://github.com/x/y/releases/download/v1/a", "https://objects.githubusercontent.com/a"
+        for target in ("https://evil.example/a", "http://github.com/a", "https://github.com.evil.example/a"):
+            with self.subTest(target=target):
+                with self.assertRaisesRegex(tap_common.SyncError, "non-allowlisted location"):
+                    self.fetch(first, {first: second, second: target})
+                self.assertEqual([url for url, _ in self.https.requests], [first, second])
+
+    def test_urls_that_only_resemble_an_allowed_host_are_refused(self):
+        for url in (
+            "http://github.com/a",
+            "https://github.com.evil.example/a",
+            "https://github.com@evil.example/a",
+            "https://evil.example/github.com/a",
+            "https://evil-github.com/a",
+            "file:///etc/hosts",
+            "//github.com/a",
+        ):
+            with self.subTest(url=url):
+                with self.assertRaisesRegex(tap_common.SyncError, "non-allowlisted location"):
+                    self.fetch(url)
+                self.assertEqual(self.https.requests, [])
 
 
 if __name__ == "__main__":
