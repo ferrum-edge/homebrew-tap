@@ -95,6 +95,10 @@ class FetcherRetryTests(unittest.TestCase):
             patcher = mock.patch(f"tap_common.{target}", lambda *args: None)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # A proxy from the environment or the system settings would take the loopback requests off this machine.
+        patcher = mock.patch("urllib.request.getproxies", dict)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.fetcher = tap_common.Fetcher(token="", retries=3)
 
     def serve(self, *behaviours: str, body: bytes = BODY) -> Server:
@@ -252,15 +256,23 @@ class FakeHTTPS(urllib.request.HTTPSHandler):
         return answer
 
 
+class NoHTTP(urllib.request.HTTPHandler):
+    """Fails the test, before any connection, when a plain http request gets past the allowlist."""
+
+    def http_open(self, req):
+        raise AssertionError(f"plain http request: {req.full_url}")
+
+
 class TokenAndAllowlistTests(unittest.TestCase):
-    """The real allowlist and redirect handler; only the TLS connection is replaced."""
+    """The real allowlist and redirect handler; the connections are replaced, and no proxy is looked up."""
 
     def fetch(self, url: str, redirects: dict[str, str] | None = None) -> list[tuple[str, str | None]]:
         """Fetch url with a token; return each (URL, Authorization header) that was sent."""
         self.https = FakeHTTPS(redirects or {})
         build = urllib.request.build_opener
+        offline = (urllib.request.ProxyHandler({}), NoHTTP(), self.https)
         try:
-            with mock.patch.object(tap_common.urllib.request, "build_opener", lambda *handlers: build(*handlers, self.https)):
+            with mock.patch.object(tap_common.urllib.request, "build_opener", lambda *handlers: build(*handlers, *offline)):
                 tap_common.Fetcher(token="test-token", retries=1).sha256(url)
         finally:
             for answer in self.https.answers:

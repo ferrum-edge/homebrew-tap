@@ -184,14 +184,13 @@ def edge_routes(releases_and_routes, commit=COMMIT):
 
 class TempLockDir(unittest.TestCase):
     def setUp(self):
+        # Cleanups, not tearDown: they also run when a subclass's setUp fails later on.
         self.tmp = Path(tempfile.mkdtemp())
-        self._saved = (tap_common.LOCK_DIR,)
-        tap_common.LOCK_DIR = self.tmp
+        self.addCleanup(shutil.rmtree, self.tmp)
+        patcher = mock.patch.object(tap_common, "LOCK_DIR", self.tmp)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.products = tap_common.load_products()
-
-    def tearDown(self):
-        (tap_common.LOCK_DIR,) = self._saved
-        shutil.rmtree(self.tmp)
 
     def run_sync(self, routes, *, verify=False, product="ferrum-edge"):
         fetcher = FakeFetcher(routes)
@@ -517,7 +516,12 @@ class SyncTests(TempLockDir):
     def with_bottle(self):
         self.run_sync(edge_routes([edge_release("1.2.0")]))
         lock = tap_common.load_lock("ferrum-edge")
-        lock["bottle"] = {"version": "1.2.0", "root_url": "https://github.com/x", "rebuild": 0, "files": {}}
+        lock["bottle"] = {
+            "version": "1.2.0",
+            "root_url": "https://github.com/ferrum-edge/homebrew-tap/releases/download/ferrum-edge-1.2.0",
+            "rebuild": 0,
+            "files": {"arm64_tahoe": {"cellar": "any_skip_relocation", "filename": "ferrum-edge-1.2.0.arm64_tahoe.bottle.tar.gz", "sha256": "1" * 64}},
+        }
         tap_common.write_lock("ferrum-edge", lock)
         return lock["bottle"]
 
@@ -537,7 +541,9 @@ class SyncTests(TempLockDir):
         fetcher = FakeFetcher(edge_routes([edge_release("1.2.0")]))
         result = sync.sync_product(fetcher, "ferrum-edge", self.products["ferrum-edge"], verify=False, write=True, relock=True)
         self.assertEqual(result["status"], "relocked")
-        self.assertEqual(tap_common.load_lock("ferrum-edge")["bottle"], bottle)
+        relocked = tap_common.load_lock("ferrum-edge")
+        self.assertEqual(relocked["release"]["published_at"], "2026-12-01T00:00:00Z", "the lock was rewritten")
+        self.assertEqual(relocked["bottle"], bottle)
 
     def test_check_reports_an_update_without_writing_and_a_failure_outranks_it(self):
         self.run_sync(edge_routes([edge_release("1.2.0")]))
@@ -1450,12 +1456,14 @@ class RecordCommandTests(TempLockDir):
         return path
 
     def run_cli(self, *paths, root_url=ROOT_URL, formula=NAME):
-        """Return the exit code and the recorded {tag: first digit of its digest}."""
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        """Return the exit code and the recorded {tag: first digit of its digest}; keep stderr in self.err."""
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             try:
                 code = record.main([formula, "--root-url", root_url, *map(str, paths)])
             except SystemExit as exit_:
                 code = exit_.code
+        self.err = err.getvalue()
         files = tap_common.load_lock(self.NAME).get("bottle", {}).get("files", {})
         return code, {tag: entry["sha256"][0] for tag, entry in files.items()}
 
@@ -1482,15 +1490,16 @@ class RecordCommandTests(TempLockDir):
     def test_refused_bottles_leave_the_lock_unchanged(self):
         before = tap_common.lock_path(self.NAME).read_text()
         good = self.bottle("arm64_tahoe", "1")
-        for label, paths, options, code in (
-            ("another host", (good,), {"root_url": "https://evil.example/ferrum-edge/homebrew-tap/releases/download/x"}, 2),
-            ("another repository", (good,), {"root_url": "https://github.com/someone-else/homebrew-tap/releases/download/x"}, 2),
-            ("unknown formula", (good,), {"formula": "ferrum-nope"}, 2),
-            ("mixed rebuilds", (good, self.bottle("x86_64_linux", "2", rebuild=1)), {}, 1),
-            ("bad digest", (self.bottle("sequoia", "z"),), {}, 1),
+        for label, paths, options, code, message in (
+            ("another host", (good,), {"root_url": "https://evil.example/ferrum-edge/homebrew-tap/releases/download/x"}, 2, "must be hosted on this tap"),
+            ("another repository", (good,), {"root_url": "https://github.com/someone-else/homebrew-tap/releases/download/x"}, 2, "must be hosted on this tap"),
+            ("unknown formula", (good,), {"formula": "ferrum-nope"}, 2, "ferrum-nope does not render bottles"),
+            ("mixed rebuilds", (good, self.bottle("x86_64_linux", "2", rebuild=1)), {}, 1, "bottles disagree on rebuild number"),
+            ("bad digest", (self.bottle("sequoia", "z"),), {}, 1, "bad digest for sequoia"),
         ):
             with self.subTest(case=label):
                 self.assertEqual(self.run_cli(*paths, **options), (code, {}))
+                self.assertIn(message, self.err)
                 self.assertEqual(tap_common.lock_path(self.NAME).read_text(), before)
 
 
