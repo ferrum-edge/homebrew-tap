@@ -65,7 +65,7 @@ API = "https://api.github.com"
 
 
 def stable_releases(fetcher: Fetcher, repository: str, tag_pattern: str) -> list[tuple[tuple[int, int, int], dict]]:
-    pattern = re.compile(tag_pattern)
+    pattern = re.compile(tag_pattern, re.ASCII)
     found = []
     for page in range(1, 6):
         batch = fetcher.json(f"{API}/repos/{repository}/releases?per_page=100&page={page}")
@@ -74,7 +74,7 @@ def stable_releases(fetcher: Fetcher, repository: str, tag_pattern: str) -> list
         for release in batch:
             if release.get("draft") or release.get("prerelease"):
                 continue
-            match = pattern.match(release.get("tag_name", ""))
+            match = pattern.fullmatch(release.get("tag_name", ""))
             if not match:
                 continue
             release["_repository"] = repository
@@ -173,8 +173,18 @@ def published_digest(fetcher: Fetcher, release: dict, asset_name: str, checksum:
 
 
 def attestation_present(fetcher: Fetcher, repository: str, digest: str) -> bool:
+    """Whether GitHub holds an attestation for digest.
+
+    Only a 404 or an empty list means that there is none. Any other answer is
+    refused: read as "none", it would leave the artifact unattested in the lock
+    and later checks would skip it.
+    """
     data = fetcher.json_or_none(f"{API}/repos/{repository}/attestations/sha256:{digest}?per_page=1")
-    return bool(data and data.get("attestations"))
+    if data is None:
+        return False
+    if not isinstance(data, dict) or not isinstance(data.get("attestations"), list):
+        raise SyncError(f"{repository}: unexpected attestations response for sha256:{digest}")
+    return bool(data["attestations"])
 
 
 # --------------------------------------------------------------------------
@@ -249,6 +259,8 @@ def resolve_github_binary(fetcher: Fetcher, product: dict, release: dict, versio
         attested = attestation_present(fetcher, repository, server)
         if product.get("attestations") == "required" and not attested:
             raise SyncError(f"{name}: no GitHub artifact attestation, and this product requires one")
+        if type(asset["size"]) is not int:
+            raise SyncError(f"{name}: GitHub reports the size as {asset['size']!r}")
         artifacts[platform] = {
             "asset": name,
             "url": asset["browser_download_url"],
@@ -370,6 +382,9 @@ def pypi_sdist(fetcher: Fetcher, project: str, version: str) -> dict:
     sdist = sdists[0]
     if sdist.get("yanked"):
         raise SyncError(f"PyPI {project} {version}: sdist is yanked")
+    for field, kind in (("filename", str), ("url", str), ("size", int)):
+        if type(sdist[field]) is not kind:
+            raise SyncError(f"PyPI {project} {version}: sdist {field} is {sdist[field]!r}")
     return {
         "filename": sdist["filename"],
         "url": sdist["url"],
@@ -451,7 +466,7 @@ def verify_locked(fetcher: Fetcher, formula: str, product: dict, *, relock: bool
         raise SyncError(f"{formula}: locked release {current['tag']} no longer exists")
     if release.get("draft") or release.get("prerelease"):
         raise SyncError(f"{formula}: locked release {current['tag']} is no longer a stable release")
-    match = re.match(product["tag_pattern"], release.get("tag_name", ""))
+    match = re.fullmatch(product["tag_pattern"], release.get("tag_name", ""), re.ASCII)
     if not match or match.group("version") != current["version"]:
         raise SyncError(f"{formula}: locked tag {current['tag']} does not match version {current['version']}")
     release["_repository"] = repository
@@ -552,7 +567,7 @@ def main(argv: list[str] | None = None) -> int:
             # fails; the traceback shows which field it was.
             traceback.print_exc()
             failed = True
-            result = {"formula": formula, "status": "error", "error": f"unexpected release data: {type(err).__name__}: {err}"}
+            result = {"formula": formula, "status": "error", "error": failure_message(SyncError(f"unexpected release data: {type(err).__name__}: {err}"))}
         result.pop("lock", None)
         results.append(result)
         print(f"{formula}: {result['status']}" + (f" {result.get('from')} -> {result.get('to')}" if result["status"] == "updated" else "") + (f" ({result['error']})" if "error" in result else ""))

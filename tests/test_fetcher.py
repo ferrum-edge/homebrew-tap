@@ -129,6 +129,7 @@ class FetcherRetryTests(unittest.TestCase):
             (self.fetcher.json, b"<html>busy</html>", "not valid JSON"),
             (self.fetcher.json, b'{"a": "\xff"}', "not valid JSON"),
             (self.fetcher.text, b"\xff\xfe", "not UTF-8 text"),
+            (self.fetcher.json_or_none, b"null", "unexpected null response"),
         ):
             with self.subTest(body=body):
                 server = self.serve("ok", body=body)

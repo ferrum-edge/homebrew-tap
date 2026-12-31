@@ -509,6 +509,22 @@ class GlibcFloorTests(TempLockDir):
             with self.subTest(name=name), self.assertRaises(tap_common.SyncError):
                 tap_common.glibc_floor(self.write(name, data))
 
+    def test_a_truncated_archive_is_a_sync_error(self):
+        for mode in ("gz", "xz", "bz2"):
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode=f"w:{mode}") as archive:
+                for name in ("a", "b"):
+                    body = make_elf(ANVIL_LIKE_NEEDS) + os.urandom(50_000)
+                    info = tarfile.TarInfo(name)
+                    info.size = len(body)
+                    archive.addfile(info, io.BytesIO(body))
+            data = buffer.getvalue()
+            path = self.write(f"full.{mode}", data)
+            self.assertEqual(tap_common.glibc_floor(path), "2.38")
+            for cut in (len(data) // 2, len(data) * 9 // 10):
+                with self.subTest(mode=mode, cut=cut), self.assertRaises(tap_common.SyncError):
+                    tap_common.glibc_floor(self.write("cut", data[:cut]))
+
     def floor_product(self):
         product = copy.deepcopy(self.products["ferrum-edge"])
         product["platforms"]["linux_x86_64"]["glibc_floor"] = True
@@ -769,6 +785,23 @@ class PatternTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertTrue(pattern.match(value))
                 self.assertFalse(pattern.match(value + "\n"))
+
+
+class UpstreamShapeTests(unittest.TestCase):
+    def test_only_a_missing_resource_or_an_empty_list_means_no_attestation(self):
+        url = f"{API}/repos/o/r/attestations/sha256:{'a' * 64}?per_page=1"
+        for routes, expected in (({}, False), ({url: {"attestations": []}}, False), ({url: {"attestations": [{}]}}, True)):
+            self.assertIs(sync.attestation_present(FakeFetcher(routes), "o/r", "a" * 64), expected)
+        for answer in ([], {}, "", {"attestations": False}, {"attestations": None}, {"attestations": {"a": 1}}):
+            with self.subTest(answer=answer), self.assertRaisesRegex(tap_common.SyncError, "unexpected attestations response"):
+                sync.attestation_present(FakeFetcher({url: answer}), "o/r", "a" * 64)
+
+    def test_a_release_tag_must_match_the_whole_pattern_in_ascii(self):
+        pattern = tap_common.load_products()["ferrum-edge"]["tag_pattern"]
+        url = f"{API}/repos/o/r/releases?per_page=100&page=1"
+        tags = ["v1.2.3", "v1.2.4\n", "v\uff12.3.4"]
+        found = sync.stable_releases(FakeFetcher({url: [{"tag_name": tag} for tag in tags]}), "o/r", pattern)
+        self.assertEqual([release["tag_name"] for _, release in found], ["v1.2.3"])
 
 
 class ManifestTests(unittest.TestCase):
@@ -1259,9 +1292,13 @@ class BatchFailureTests(unittest.TestCase):
         for name, answer, error in (
             ("not JSON", b"<html>busy</html>", r"^https://pypi\.org/pypi/\S+: not valid JSON: "),
             ("not UTF-8", b'{"info": "\xff"}', r"^https://pypi\.org/pypi/\S+: not valid JSON: "),
+            ("UTF-16", '{"urls": []}'.encode("utf-16"), r"^https://pypi\.org/pypi/\S+: not valid JSON: "),
+            ("NaN", b'{"urls": NaN}', r"^https://pypi\.org/pypi/\S+: not valid JSON: NaN"),
             ("nested too deeply", b"[" * 200_000, r"^https://pypi\.org/pypi/\S+: not valid JSON: "),
             ("a list, not an object", [], r"^unexpected release data: AttributeError: "),
-            ("an sdist without its digest", {"urls": [{"packagetype": "sdist", "filename": "f", "url": "u"}]}, r"^unexpected release data: KeyError: 'digests'"),
+            ("a null URL", {"urls": [{"packagetype": "sdist", "filename": "f", "url": None, "size": 1}]}, r"^PyPI \S+ \S+: sdist url is None"),
+            ("a size in quotes", {"urls": [{"packagetype": "sdist", "filename": "f", "url": "u", "size": "1"}]}, r"^PyPI \S+ \S+: sdist size is '1'"),
+            ("an sdist without its digest", {"urls": [{"packagetype": "sdist", "filename": "f", "url": "u", "size": 1}]}, r"^unexpected release data: KeyError: 'digests'"),
         ):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 summary = Path(tmp) / "summary.json"
@@ -1281,6 +1318,21 @@ class BatchFailureTests(unittest.TestCase):
                 self.assertEqual(results["ferrum-migration"]["status"], "error")
                 self.assertRegex(results["ferrum-migration"]["error"], error)
                 self.assertEqual(results["ferrum-edge"]["status"], "unchanged")
+
+    def test_a_failure_that_quotes_unprintable_upstream_data_is_reported(self):
+        # JSON can spell a lone surrogate, which no UTF-8 stream can print.
+        message = tap_common.failure_message(tap_common.SyncError("describes \ud800, not v1"))
+        self.assertEqual(message, "describes \\ud800, not v1")
+        # Every failure of the batch goes through it, also unexpected shapes.
+        products = {"first": {}, "second": {}}
+        for err in (tap_common.SyncError("bad \ud800"), KeyError("\ud800")):
+            out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+            with self.subTest(err=type(err).__name__), mock.patch.object(sync, "load_products", lambda: products), \
+                    mock.patch.object(sync, "sync_product", side_effect=[err, {"formula": "second", "status": "unchanged"}]), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(sync.main([]), 1)
+                out.flush()
+                self.assertIn(b"second: unchanged", out.buffer.getvalue())
 
     def test_release_evidence_that_is_not_json_is_a_sync_error(self):
         product = tap_common.load_products()["ferrum-anvil-cli"]

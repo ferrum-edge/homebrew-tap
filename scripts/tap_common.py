@@ -7,9 +7,11 @@ developer machine without installing anything. Network access goes through
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import http.client
 import json
+import lzma
 import os
 import re
 import struct
@@ -18,6 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
@@ -29,7 +32,7 @@ TEMPLATE_DIR = ROOT / "scripts" / "templates"
 
 # \Z, not $: $ also matches before a trailing newline.
 SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
-SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)\Z")
+SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)\Z", re.ASCII)
 PLATFORMS = ("macos_arm64", "macos_x86_64", "linux_arm64", "linux_x86_64")
 
 # Hosts the scripts may download from. Anything else is refused, so a
@@ -65,17 +68,28 @@ PRODUCT_ERRORS = (SyncError, urllib.error.HTTPError)
 
 
 def failure_message(err: Exception) -> str:
-    """One line for a PRODUCT_ERRORS failure; an HTTPError names its URL."""
+    """One line for a PRODUCT_ERRORS failure; an HTTPError names its URL.
+
+    The text may quote upstream data. Characters that a UTF-8 stream cannot
+    hold (lone surrogates, which JSON can spell) are escaped, so reporting one
+    product's failure never stops the next product.
+    """
     if isinstance(err, urllib.error.HTTPError):
         err.close()
         return f"{err.url}: HTTP {err.code} {err.reason}"
-    return str(err)
+    return str(err).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _refuse_constant(name: str) -> None:
+    raise ValueError(f"{name} is not a JSON number")
 
 
 def parse_json(data: str | bytes, what: str) -> Any:
     """Parse JSON from outside the tap; anything that is not JSON fails that product only."""
     try:
-        return json.loads(data)
+        # json.loads would also accept UTF-16, UTF-32, NaN and Infinity.
+        text = data.decode("utf-8") if isinstance(data, bytes) else data
+        return json.loads(text, parse_constant=_refuse_constant)
     except (ValueError, RecursionError) as err:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
         raise SyncError(f"{what}: not valid JSON: {err}") from err
 
@@ -156,11 +170,14 @@ class Fetcher:
 
     def json_or_none(self, url: str) -> Any:
         try:
-            return self.json(url)
+            data = self.json(url)
         except urllib.error.HTTPError as err:
             if err.code == 404:
                 return None
             raise SyncError(f"{url}: HTTP {err.code}") from err
+        if data is None:  # a literal null is an answer, not a missing resource
+            raise SyncError(f"{url}: unexpected null response")
+        return data
 
     def text(self, url: str) -> str:
         body = self.fetch(url, "application/octet-stream", lambda b: b.read_all(MAX_TEXT_BYTES, f"checksum or evidence file too large: {url}"))
@@ -389,8 +406,16 @@ def glibc_floor(path: Path) -> str | None:
 
     The artifact is either an ELF executable or a tar archive; for an archive
     every ELF file in it counts. Returns None when nothing in it requires a
-    versioned glibc symbol (for example a static or musl build).
+    versioned glibc symbol (for example a static or musl build). An archive
+    that cannot be read to its end is a SyncError.
     """
+    try:
+        return _glibc_floor(path)
+    except (tarfile.TarError, EOFError, zlib.error, lzma.LZMAError, gzip.BadGzipFile) as err:
+        raise SyncError(f"{path.name}: corrupt archive: {err}") from err
+
+
+def _glibc_floor(path: Path) -> str | None:
     found: set[tuple[int, ...]] = set()
     with path.open("rb") as handle:
         magic = handle.read(4)
