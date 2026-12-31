@@ -124,6 +124,18 @@ class FetcherRetryTests(unittest.TestCase):
         self.assertEqual(self.fetcher.text(server.url), "abc123  ferrum-edge.tar.gz\n")
         self.assertEqual(server.connections(), 2)
 
+    def test_a_complete_body_that_is_not_text_or_json_is_a_sync_error(self):
+        for fetch, body, message in (
+            (self.fetcher.json, b"<html>busy</html>", "not valid JSON"),
+            (self.fetcher.json, b'{"a": "\xff"}', "not valid JSON"),
+            (self.fetcher.text, b"\xff\xfe", "not UTF-8 text"),
+        ):
+            with self.subTest(body=body):
+                server = self.serve("ok", body=body)
+                with self.assertRaisesRegex(tap_common.SyncError, f"^{server.url}: {message}"):
+                    fetch(server.url)
+                self.assertEqual(server.connections(), 1)
+
     def test_truncated_download_is_hashed_again_from_the_start(self):
         payload = bytes(range(256)) * 4096
         server = self.serve("short", "ok", body=payload)

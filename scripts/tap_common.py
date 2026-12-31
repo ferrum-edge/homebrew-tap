@@ -27,8 +27,9 @@ LOCK_DIR = ROOT / "manifests" / "releases"
 FORMULA_DIR = ROOT / "Formula"
 TEMPLATE_DIR = ROOT / "scripts" / "templates"
 
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+# \Z, not $: $ also matches before a trailing newline.
+SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
+SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)\Z")
 PLATFORMS = ("macos_arm64", "macos_x86_64", "linux_arm64", "linux_x86_64")
 
 # Hosts the scripts may download from. Anything else is refused, so a
@@ -69,6 +70,14 @@ def failure_message(err: Exception) -> str:
         err.close()
         return f"{err.url}: HTTP {err.code} {err.reason}"
     return str(err)
+
+
+def parse_json(data: str | bytes, what: str) -> Any:
+    """Parse JSON from outside the tap; anything that is not JSON fails that product only."""
+    try:
+        return json.loads(data)
+    except (ValueError, RecursionError) as err:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
+        raise SyncError(f"{what}: not valid JSON: {err}") from err
 
 
 def parse_version(text: str) -> tuple[int, int, int]:
@@ -143,7 +152,7 @@ class Fetcher:
 
     def json(self, url: str) -> Any:
         body = self.fetch(url, "application/vnd.github+json", lambda b: b.read_all(MAX_JSON_BYTES, f"response too large: {url}"))
-        return json.loads(body)
+        return parse_json(body, url)
 
     def json_or_none(self, url: str) -> Any:
         try:
@@ -155,7 +164,10 @@ class Fetcher:
 
     def text(self, url: str) -> str:
         body = self.fetch(url, "application/octet-stream", lambda b: b.read_all(MAX_TEXT_BYTES, f"checksum or evidence file too large: {url}"))
-        return body.decode("utf-8")
+        try:
+            return body.decode("utf-8")
+        except UnicodeDecodeError as err:
+            raise SyncError(f"{url}: not UTF-8 text: {err}") from err
 
     def sha256(self, url: str) -> tuple[str, int]:
         def consume(body: Body) -> tuple[str, int]:
@@ -286,12 +298,12 @@ def write_lock(formula: str, data: dict[str, Any]) -> bool:
 ELF_MAGIC = b"\x7fELF"
 SHT_GNU_VERNEED = 0x6FFFFFFE
 VER_FLG_WEAK = 0x2
-GLIBC_VERSION_RE = re.compile(r"^GLIBC_(\d+(?:\.\d+)+)$")
+GLIBC_VERSION_RE = re.compile(r"^GLIBC_(\d+(?:\.\d+)+)\Z")
 # Version names glibc uses for loader ABI markers rather than symbol sets, with
 # the release that introduced each. Any other GLIBC_* name is refused, so a new
 # marker cannot slip under the floor unnoticed.
 GLIBC_ABI_MARKERS = {"GLIBC_ABI_DT_RELR": (2, 36)}
-GLIBC_FLOOR_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
+GLIBC_FLOOR_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?\Z")
 
 
 def _elf_glibc_versions(data: bytes, what: str) -> set[tuple[int, ...]]:

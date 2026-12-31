@@ -755,6 +755,22 @@ class CombinedVerificationTests(TempLockDir):
             self.assertEqual(caught.exception.code, 2)
 
 
+class PatternTests(unittest.TestCase):
+    def test_a_trailing_newline_is_not_part_of_a_valid_value(self):
+        for pattern, value in (
+            (tap_common.SHA256_RE, "a" * 64),
+            (tap_common.SEMVER_RE, "1.2.3"),
+            (tap_common.GLIBC_VERSION_RE, "GLIBC_2.34"),
+            (tap_common.GLIBC_FLOOR_RE, "2.34"),
+            (generate.CELLAR_PATH, "/opt/homebrew/Cellar"),
+            (generate.BOTTLE_TAG, "arm64_tahoe"),
+            (generate.BOTTLE_TAG, "x86_64_linux"),
+        ):
+            with self.subTest(value=value):
+                self.assertTrue(pattern.match(value))
+                self.assertFalse(pattern.match(value + "\n"))
+
+
 class ManifestTests(unittest.TestCase):
     def test_parse_manifest_conflicting_entries(self):
         text = f"{'1' * 64}  a.tar.gz\n{'2' * 64}  ./a.tar.gz\n"
@@ -1189,7 +1205,7 @@ class OfflineOpener:
             if url.startswith(prefix):
                 if isinstance(answer, int):
                     raise urllib.error.HTTPError(url, answer, {404: "Not Found", 410: "Gone"}[answer], {}, io.BytesIO(b""))
-                body = json.dumps(answer).encode()
+                body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
                 # Like a real response: Fetcher reads Content-Length from its headers.
                 return urllib.response.addinfourl(
                     io.BytesIO(body), {"Content-Length": str(len(body))}, url, 200
@@ -1235,6 +1251,44 @@ class BatchFailureTests(unittest.TestCase):
                 self.assertRegex(results["ferrum-migration"]["error"], rf"^https://pypi\.org/pypi/\S+: HTTP {status} ")
                 self.assertEqual(results["ferrum-edge"]["status"], "unchanged")
                 self.assertIn("ferrum-migration: error (https://pypi.org/pypi/", out)
+
+    def test_malformed_release_data_fails_one_product_and_the_batch_finishes(self):
+        migration = tap_common.load_lock("ferrum-migration")
+        edge = tap_common.load_lock("ferrum-edge")
+        newer = f"v{int(migration['version'].split('.')[0]) + 1}.0.0"
+        for name, answer, error in (
+            ("not JSON", b"<html>busy</html>", r"^https://pypi\.org/pypi/\S+: not valid JSON: "),
+            ("not UTF-8", b'{"info": "\xff"}', r"^https://pypi\.org/pypi/\S+: not valid JSON: "),
+            ("nested too deeply", b"[" * 200_000, r"^https://pypi\.org/pypi/\S+: not valid JSON: "),
+            ("a list, not an object", [], r"^unexpected release data: AttributeError: "),
+            ("an sdist without its digest", {"urls": [{"packagetype": "sdist", "filename": "f", "url": "u"}]}, r"^unexpected release data: KeyError: 'digests'"),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                summary = Path(tmp) / "summary.json"
+                routes = {
+                    f"{API}/repos/{migration['repository']}/releases?": [{"tag_name": newer, "id": 1, "html_url": "https://github.com/x"}],
+                    f"{API}/repos/{migration['repository']}/git/ref/tags/": {"object": {"type": "commit", "sha": COMMIT}},
+                    "https://pypi.org/pypi/": answer,
+                    f"{API}/repos/{edge['repository']}/releases?": [{"tag_name": edge["tag"]}],
+                }
+                code, _, _, _ = self.run_cli(
+                    sync.main,
+                    ["--check", "--product", "ferrum-migration", "--product", "ferrum-edge", "--summary", str(summary)],
+                    routes,
+                )
+                self.assertEqual(code, 1)
+                results = {r["formula"]: r for r in json.loads(summary.read_text())}
+                self.assertEqual(results["ferrum-migration"]["status"], "error")
+                self.assertRegex(results["ferrum-migration"]["error"], error)
+                self.assertEqual(results["ferrum-edge"]["status"], "unchanged")
+
+    def test_release_evidence_that_is_not_json_is_a_sync_error(self):
+        product = tap_common.load_products()["ferrum-anvil-cli"]
+        name = product["release_evidence"]["asset"]
+        url = f"https://github.com/{product['repository']}/releases/download/v1/{name}"
+        release = {"tag_name": "v1", "_repository": product["repository"], "assets": [{"name": name, "browser_download_url": url}]}
+        with self.assertRaisesRegex(tap_common.SyncError, f"{name}: not valid JSON"):
+            sync.load_evidence(FakeFetcher({url: b"<html>busy</html>"}), product, release, "1.0.0", COMMIT, ["any"])
 
     def test_missing_artifact_fails_that_entry_and_verification_continues(self):
         lock = tap_common.load_lock("ferrum-migration")

@@ -30,10 +30,10 @@ Exit codes: 0 success (with or without changes), 1 validation failure,
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import sys
 import tempfile
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +50,7 @@ from tap_common import (  # noqa: E402
     kept_download,
     load_lock,
     load_products,
+    parse_json,
     parse_version,
     require_sha256,
     write_lock,
@@ -314,7 +315,7 @@ def load_evidence(
     fetcher: Fetcher, product: dict, release: dict, version: str, commit: str, targets: list[str], artifacts: dict | None = None
 ) -> dict:
     asset = find_asset(release, product["release_evidence"]["asset"])
-    evidence = json.loads(fetcher.text(asset["browser_download_url"]))
+    evidence = parse_json(fetcher.text(asset["browser_download_url"]), asset["name"])
     return check_anvil_evidence(
         evidence,
         repository=product["repository"],
@@ -546,6 +547,12 @@ def main(argv: list[str] | None = None) -> int:
         except PRODUCT_ERRORS as err:
             failed = True
             result = {"formula": formula, "status": "error", "error": failure_message(err)}
+        except (AttributeError, IndexError, KeyError, TypeError) as err:
+            # Valid JSON of another shape than expected. Only this product
+            # fails; the traceback shows which field it was.
+            traceback.print_exc()
+            failed = True
+            result = {"formula": formula, "status": "error", "error": f"unexpected release data: {type(err).__name__}: {err}"}
         result.pop("lock", None)
         results.append(result)
         print(f"{formula}: {result['status']}" + (f" {result.get('from')} -> {result.get('to')}" if result["status"] == "updated" else "") + (f" ({result['error']})" if "error" in result else ""))
