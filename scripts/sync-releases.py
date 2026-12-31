@@ -266,7 +266,7 @@ def resolve_github_binary(fetcher: Fetcher, product: dict, release: dict, versio
         attested = attestation_present(fetcher, repository, server)
         if product.get("attestations") == "required" and not attested:
             raise SyncError(f"{name}: no GitHub artifact attestation, and this product requires one")
-        if type(asset["size"]) is not int:
+        if type(asset["size"]) is not int or asset["size"] < 0:
             raise SyncError(f"{name}: GitHub reports the size as {asset['size']!r}")
         artifacts[platform] = {
             "asset": name,
@@ -334,7 +334,7 @@ def load_evidence(
     fetcher: Fetcher, product: dict, release: dict, version: str, commit: str, targets: list[str], artifacts: dict | None = None
 ) -> dict:
     asset = find_asset(release, product["release_evidence"]["asset"])
-    evidence = parse_json(fetcher.text(asset["browser_download_url"]), asset["name"])
+    evidence = parse_json(fetcher.text(asset["browser_download_url"]), asset["browser_download_url"])
     return check_anvil_evidence(
         evidence,
         repository=product["repository"],
@@ -390,7 +390,7 @@ def pypi_sdist(fetcher: Fetcher, project: str, version: str) -> dict:
     if sdist.get("yanked"):
         raise SyncError(f"PyPI {project} {version}: sdist is yanked")
     for field, kind in (("filename", str), ("url", str), ("size", int)):
-        if type(sdist[field]) is not kind:
+        if type(sdist[field]) is not kind or (kind is int and sdist[field] < 0):
             raise SyncError(f"PyPI {project} {version}: sdist {field} is {sdist[field]!r}")
     return {
         "filename": sdist["filename"],
@@ -569,12 +569,13 @@ def main(argv: list[str] | None = None) -> int:
         except PRODUCT_ERRORS as err:
             failed = True
             result = {"formula": formula, "status": "error", "error": failure_message(err)}
-        except (AttributeError, IndexError, KeyError, TypeError) as err:
-            # Valid JSON of another shape than expected. Only this product
-            # fails; the traceback shows which field it was.
+        except Exception as err:
+            # Upstream data can be wrong in more ways than the checks name: JSON
+            # of another shape, a corrupt archive, a tag that is no URL. Whatever
+            # it is, only this product fails; the traceback shows where.
             traceback.print_exc()
             failed = True
-            result = {"formula": formula, "status": "error", "error": failure_message(SyncError(f"unexpected release data: {type(err).__name__}: {err}"))}
+            result = {"formula": formula, "status": "error", "error": failure_message(SyncError(f"unexpected failure: {type(err).__name__}: {err}"))}
         result.pop("lock", None)
         results.append(result)
         print(f"{formula}: {result['status']}" + (f" {result.get('from')} -> {result.get('to')}" if result["status"] == "updated" else "") + (f" ({result['error']})" if "error" in result else ""))

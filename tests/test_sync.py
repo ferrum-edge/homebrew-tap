@@ -509,22 +509,6 @@ class GlibcFloorTests(TempLockDir):
             with self.subTest(name=name), self.assertRaises(tap_common.SyncError):
                 tap_common.glibc_floor(self.write(name, data))
 
-    def test_a_truncated_archive_is_a_sync_error(self):
-        for mode in ("gz", "xz", "bz2"):
-            buffer = io.BytesIO()
-            with tarfile.open(fileobj=buffer, mode=f"w:{mode}") as archive:
-                for name in ("a", "b"):
-                    body = make_elf(ANVIL_LIKE_NEEDS) + os.urandom(50_000)
-                    info = tarfile.TarInfo(name)
-                    info.size = len(body)
-                    archive.addfile(info, io.BytesIO(body))
-            data = buffer.getvalue()
-            path = self.write(f"full.{mode}", data)
-            self.assertEqual(tap_common.glibc_floor(path), "2.38")
-            for cut in (len(data) // 2, len(data) * 9 // 10):
-                with self.subTest(mode=mode, cut=cut), self.assertRaises(tap_common.SyncError):
-                    tap_common.glibc_floor(self.write("cut", data[:cut]))
-
     def floor_product(self):
         product = copy.deepcopy(self.products["ferrum-edge"])
         product["platforms"]["linux_x86_64"]["glibc_floor"] = True
@@ -1337,10 +1321,11 @@ class BatchFailureTests(unittest.TestCase):
             ("UTF-16", '{"urls": []}'.encode("utf-16"), r"^https://pypi\.org/pypi/\S+: not valid JSON: "),
             ("NaN", b'{"urls": NaN}', r"^https://pypi\.org/pypi/\S+: not valid JSON: NaN"),
             ("nested too deeply", b"[" * 200_000, r"^https://pypi\.org/pypi/\S+: not valid JSON: "),
-            ("a list, not an object", [], r"^unexpected release data: AttributeError: "),
+            ("a list, not an object", [], r"^unexpected failure: AttributeError: "),
             ("a null URL", {"urls": [{"packagetype": "sdist", "filename": "f", "url": None, "size": 1}]}, r"^PyPI \S+ \S+: sdist url is None"),
             ("a size in quotes", {"urls": [{"packagetype": "sdist", "filename": "f", "url": "u", "size": "1"}]}, r"^PyPI \S+ \S+: sdist size is '1'"),
-            ("an sdist without its digest", {"urls": [{"packagetype": "sdist", "filename": "f", "url": "u", "size": 1}]}, r"^unexpected release data: KeyError: 'digests'"),
+            ("a negative size", {"urls": [{"packagetype": "sdist", "filename": "f", "url": "u", "size": -1}]}, r"^PyPI \S+ \S+: sdist size is -1"),
+            ("an sdist without its digest", {"urls": [{"packagetype": "sdist", "filename": "f", "url": "u", "size": 1}]}, r"^unexpected failure: KeyError: 'digests'"),
         ):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 summary = Path(tmp) / "summary.json"
@@ -1367,7 +1352,8 @@ class BatchFailureTests(unittest.TestCase):
         self.assertEqual(message, "describes \\ud800, not v1")
         # Every failure of the batch goes through it, also unexpected shapes.
         products = {"first": {}, "second": {}}
-        for err in (tap_common.SyncError("bad \ud800"), KeyError("\ud800")):
+        # That includes a corrupt archive or a tag that is not ASCII, which raise what they like.
+        for err in (tap_common.SyncError("bad \ud800"), KeyError("\ud800"), ValueError("x"), EOFError(), tarfile.ReadError("x")):
             out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
             with self.subTest(err=type(err).__name__), mock.patch.object(sync, "load_products", lambda: products), \
                     mock.patch.object(sync, "sync_product", side_effect=[err, {"formula": "second", "status": "unchanged"}]), \
@@ -1381,7 +1367,7 @@ class BatchFailureTests(unittest.TestCase):
         name = product["release_evidence"]["asset"]
         url = f"https://github.com/{product['repository']}/releases/download/v1/{name}"
         release = {"tag_name": "v1", "_repository": product["repository"], "assets": [{"name": name, "browser_download_url": url}]}
-        with self.assertRaisesRegex(tap_common.SyncError, f"{name}: not valid JSON"):
+        with self.assertRaisesRegex(tap_common.SyncError, f"^{url}: not valid JSON"):
             sync.load_evidence(FakeFetcher({url: b"<html>busy</html>"}), product, release, "1.0.0", COMMIT, ["any"])
 
     def test_missing_artifact_fails_that_entry_and_verification_continues(self):

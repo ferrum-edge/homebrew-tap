@@ -7,11 +7,9 @@ developer machine without installing anything. Network access goes through
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import http.client
 import json
-import lzma
 import os
 import re
 import struct
@@ -20,7 +18,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import zlib
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
@@ -407,16 +404,8 @@ def glibc_floor(path: Path) -> str | None:
 
     The artifact is either an ELF executable or a tar archive; for an archive
     every ELF file in it counts. Returns None when nothing in it requires a
-    versioned glibc symbol (for example a static or musl build). An archive
-    that cannot be read to its end is a SyncError.
+    versioned glibc symbol (for example a static or musl build).
     """
-    try:
-        return _glibc_floor(path)
-    except (tarfile.TarError, EOFError, zlib.error, lzma.LZMAError, gzip.BadGzipFile) as err:
-        raise SyncError(f"{path.name}: corrupt archive: {err}") from err
-
-
-def _glibc_floor(path: Path) -> str | None:
     found: set[tuple[int, ...]] = set()
     with path.open("rb") as handle:
         magic = handle.read(4)
