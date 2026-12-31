@@ -803,6 +803,37 @@ class UpstreamShapeTests(unittest.TestCase):
         found = sync.stable_releases(FakeFetcher({url: [{"tag_name": tag} for tag in tags]}), "o/r", pattern)
         self.assertEqual([release["tag_name"] for _, release in found], ["v1.2.3"])
 
+    def list_releases(self, pages):
+        """A call of stable_releases over `pages`, each padded to a full page except the last, and its fetcher."""
+        padding = [{"tag_name": "other-product"}] * 100
+        fetcher = FakeFetcher({
+            f"{API}/repos/o/r/releases?per_page=100&page={number}": (page + padding)[:100] if number < len(pages) else page
+            for number, page in enumerate(pages, 1)
+        })
+        pattern = tap_common.load_products()["ferrum-edge"]["tag_pattern"]
+        return (lambda: sync.stable_releases(fetcher, "o/r", pattern)), fetcher
+
+    def test_the_highest_version_wins_on_whatever_page_it_is_listed(self):
+        find, _ = self.list_releases([[{"tag_name": "v1.2.0"}], [], [{"tag_name": "v1.2.5"}], [], [], [{"tag_name": "v1.3.0"}], [{"tag_name": "v1.1.0"}]])
+        self.assertEqual([release["tag_name"] for _, release in find()], ["v1.3.0", "v1.2.5", "v1.2.0", "v1.1.0"])
+
+    def test_a_release_list_that_cannot_be_read_to_its_end_is_refused(self):
+        with mock.patch.object(sync, "MAX_RELEASE_PAGES", 3):
+            find, _ = self.list_releases([[{"tag_name": "v1.2.0"}], [], [{"tag_name": "v1.1.0"}]])
+            self.assertEqual(len(find()), 2, "a list that ends on the last page is complete")
+            find, fetcher = self.list_releases([[{"tag_name": "v1.2.0"}], [], [], [{"tag_name": "v1.3.0"}]])
+            with self.assertRaisesRegex(tap_common.SyncError, "o/r: more releases than the 3 pages"):
+                find()
+            self.assertEqual(len(fetcher.requested), 3)
+
+    def test_a_tag_with_leading_zeros_is_refused_not_locked_under_another_version(self):
+        for tag in ("v01.2.3", "v1.02.3", "v1.2.03", "v1.2.00"):
+            find, _ = self.list_releases([[{"tag_name": "v1.2.0"}, {"tag_name": tag}]])
+            with self.subTest(tag=tag), self.assertRaisesRegex(tap_common.SyncError, f"not a stable X.Y.Z version: '{tag[1:]}'"):
+                find()
+        find, _ = self.list_releases([[{"tag_name": "v0.10.0"}, {"tag_name": "v0.0.0"}, {"tag_name": "v10.20.30"}]])
+        self.assertEqual([version for version, _ in find()], [(10, 20, 30), (0, 10, 0), (0, 0, 0)])
+
 
 class ManifestTests(unittest.TestCase):
     def test_parse_manifest_conflicting_entries(self):
@@ -851,6 +882,17 @@ class ManifestTests(unittest.TestCase):
             sync.check_anvil_evidence(evidence, artifacts={"aarch64-apple-darwin": {"other.tar.gz": ("1" * 64, 10)}}, **kwargs)
         with self.assertRaisesRegex(tap_common.SyncError, "no target x86_64-apple-darwin"):
             sync.check_anvil_evidence(evidence, **{**kwargs, "targets": ["aarch64-apple-darwin", "x86_64-apple-darwin"]})
+
+    def test_evidence_for_another_tag_or_version_names_both_values(self):
+        kwargs = dict(repository="o/r", tag="v1.0.0", version="1.0.0", commit=COMMIT, targets=["t"])
+        for tag, version, message in (
+            ("v0.9.0", "1.0.0", r"describes v0\.9\.0, not v1\.0\.0$"),
+            ("v1.0.0", "0.9.0", r"describes version 0\.9\.0, not 1\.0\.0$"),
+            ("v1.0.0", None, r"describes version None, not 1\.0\.0$"),
+        ):
+            evidence = {"format": "anvil-release-evidence", "release": {"tag": tag, "version": version}}
+            with self.subTest(tag=tag, version=version), self.assertRaisesRegex(tap_common.SyncError, message):
+                sync.check_anvil_evidence(evidence, **kwargs)
 
     def test_desktop_requires_both_mac_evidence_targets(self):
         products = tap_common.load_products()

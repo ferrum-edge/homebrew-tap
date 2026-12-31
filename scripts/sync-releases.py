@@ -57,6 +57,8 @@ from tap_common import (  # noqa: E402
 )
 
 API = "https://api.github.com"
+# Bounds the release listing; a list that is longer is refused, not cut short.
+MAX_RELEASE_PAGES = 100
 
 
 # --------------------------------------------------------------------------
@@ -67,7 +69,7 @@ API = "https://api.github.com"
 def stable_releases(fetcher: Fetcher, repository: str, tag_pattern: str) -> list[tuple[tuple[int, int, int], dict]]:
     pattern = re.compile(tag_pattern, re.ASCII)
     found = []
-    for page in range(1, 6):
+    for page in range(1, MAX_RELEASE_PAGES + 1):
         batch = fetcher.json(f"{API}/repos/{repository}/releases?per_page=100&page={page}")
         if not isinstance(batch, list):
             raise SyncError(f"{repository}: unexpected releases response")
@@ -81,6 +83,9 @@ def stable_releases(fetcher: Fetcher, repository: str, tag_pattern: str) -> list
             found.append((parse_version(match.group("version")), release))
         if len(batch) < 100:
             break
+    else:
+        # The highest version may be on a page that was not read.
+        raise SyncError(f"{repository}: more releases than the {MAX_RELEASE_PAGES} pages that are read")
     found.sort(key=lambda item: item[0], reverse=True)
     return found
 
@@ -199,8 +204,10 @@ def check_anvil_evidence(
         raise SyncError("release-evidence.json: unexpected format")
     release = evidence.get("release", {})
     source = evidence.get("source", {})
-    if release.get("tag") != tag or release.get("version") != version:
+    if release.get("tag") != tag:
         raise SyncError(f"release-evidence.json describes {release.get('tag')}, not {tag}")
+    if release.get("version") != version:
+        raise SyncError(f"release-evidence.json describes version {release.get('version')}, not {version}")
     if source.get("repository") != repository:
         raise SyncError("release-evidence.json names a different repository")
     if source.get("commit") != commit:

@@ -32,7 +32,8 @@ TEMPLATE_DIR = ROOT / "scripts" / "templates"
 
 # \Z, not $: $ also matches before a trailing newline.
 SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
-SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)\Z", re.ASCII)
+# No leading zeros (SemVer 2.0.0 section 2): 01.2.3 would be locked as 1.2.3, which its tag does not name.
+SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\Z", re.ASCII)
 PLATFORMS = ("macos_arm64", "macos_x86_64", "linux_arm64", "linux_x86_64")
 
 # Hosts the scripts may download from. Anything else is refused, so a
