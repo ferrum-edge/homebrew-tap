@@ -157,10 +157,12 @@ not currently hold an Apple Developer ID. Binaries carry ad-hoc signatures only.
 
 ## Licensing
 
-Ferrum Edge products are licensed under the
+This tap and the products it distributes are licensed under the
 [PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use requires a separate commercial
-license from Ferrum Edge LLC ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). Each formula installs
-the product's license files and shows this notice in its caveats. Installing through Homebrew
+license from Ferrum Edge LLC ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). Ferrum Anvil is the
+exception: releases after 1.7.0 are licensed under the
+[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). Each formula installs its
+product's license files and states the license in its caveats. Installing through Homebrew
 changes nothing about these terms.
 
 ## Documentation

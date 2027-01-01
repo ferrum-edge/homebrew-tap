@@ -17,8 +17,9 @@ Homebrew tap for Ferrum Edge LLC products. Read `README.md` and `docs/architectu
   notarization.
 - Do not give write credentials to a job that executes downloaded artifacts.
 - Pin GitHub Actions to full commit SHAs.
-- Keep product license terms (PolyForm Noncommercial 1.0.0 with commercial licensing) intact in
-  formulae and caveats.
+- Keep product license terms intact in formulae and caveats: PolyForm Noncommercial 1.0.0 with
+  commercial licensing, except Ferrum Anvil releases after 1.7.0, which are Apache-2.0.
+  `scripts/generate-formulae.py` picks Anvil's terms from the locked version.
 
 ## Commands
 

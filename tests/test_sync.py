@@ -1128,6 +1128,20 @@ class GenerateTests(unittest.TestCase):
             with self.subTest(formula=formula):
                 self.assertEqual(generate.render(formula, self.lock(formula)), (ROOT / "Formula" / f"{formula}.rb").read_text())
 
+    def test_anvil_formulae_state_the_license_of_the_release_they_install(self):
+        for formula in generate.ANVIL_FORMULAE:
+            for version, apache in (("1.6.0", False), ("1.7.0", False), ("1.7.1", True), ("1.8.0", True), ("2.0.0", True)):
+                with self.subTest(formula=formula, version=version):
+                    lock = self.lock(formula)
+                    lock["version"] = version
+                    lock.pop("bottle", None)
+                    text = generate.render(formula, lock)
+                    self.assertEqual('license "Apache-2.0"' in text, apache)
+                    self.assertEqual("licensed under the Apache License 2.0." in text, apache)
+                    self.assertEqual('prefix.install "LICENSE"\n' in text, apache)
+                    self.assertEqual("PolyForm" in text, not apache)
+                    self.assertEqual("LICENSE-COMMERCIAL.md" in text, not apache)
+
     def test_render_rejects_bad_checksum(self):
         lock = self.lock("ferrum-edge")
         lock["artifacts"]["macos_arm64"]["sha256"] = "deadbeef"

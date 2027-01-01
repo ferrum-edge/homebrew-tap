@@ -2,7 +2,7 @@
 class FerrumAnvilCli < Formula
   desc "Headless, local-first API and network testing client for Ferrum Edge"
   homepage "https://ferrumedge.com/anvil.html"
-  license "PolyForm-Noncommercial-1.0.0"
+  license "{{license_id}}"
 
   livecheck do
     url :stable
@@ -66,15 +66,13 @@ class FerrumAnvilCli < Formula
     end
 
     bin.install "anvil"
-    prefix.install "LICENSE", "LICENSE-COMMERCIAL.md"
+    prefix.install {{license_files}}
     doc.install "THIRD_PARTY_LICENSES.md"
   end
 
   def caveats
     <<~EOS
-      Ferrum Anvil is licensed under PolyForm Noncommercial 1.0.0. Commercial use
-      requires a separate license from Ferrum Edge LLC: see
-        #{opt_prefix}/LICENSE-COMMERCIAL.md
+{{license_caveat}}
 
       Profiles and workspaces live in the platform application-data directory
       (or --data-dir / ANVIL_DATA_DIR) and are shared with Ferrum Anvil Desktop.
