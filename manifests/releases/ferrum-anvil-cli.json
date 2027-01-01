@@ -1,34 +1,34 @@
 {
   "artifacts": {
     "linux_x86_64": {
-      "asset": "anvil-cli-1.6.0-x86_64-unknown-linux-gnu.tar.gz",
+      "asset": "anvil-cli-1.7.0-x86_64-unknown-linux-gnu.tar.gz",
       "attested": true,
       "checksum_source": "SHA256SUMS",
-      "sha256": "5058fc18eef2bee71133e93cfd01c1bdcfa1a9b336b3e35639a757ccba5e829e",
-      "size": 25116099,
-      "url": "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.6.0/anvil-cli-1.6.0-x86_64-unknown-linux-gnu.tar.gz"
+      "sha256": "7bdee5c242d63043b13a98ef224180efd599445f00b5ac9ef954e7324adfccf7",
+      "size": 25403218,
+      "url": "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.7.0/anvil-cli-1.7.0-x86_64-unknown-linux-gnu.tar.gz"
     },
     "macos_arm64": {
-      "asset": "anvil-cli-1.6.0-aarch64-apple-darwin.tar.gz",
+      "asset": "anvil-cli-1.7.0-aarch64-apple-darwin.tar.gz",
       "attested": true,
       "checksum_source": "SHA256SUMS",
-      "sha256": "2d4ede985580a378014f48718cbb31b7eb74e68a596e2d0da5275b8dce018806",
-      "size": 21767688,
-      "url": "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.6.0/anvil-cli-1.6.0-aarch64-apple-darwin.tar.gz"
+      "sha256": "db64d25de310394a57da4edc5b858b36b8419eacf062117617feacd068146dd3",
+      "size": 21983070,
+      "url": "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.7.0/anvil-cli-1.7.0-aarch64-apple-darwin.tar.gz"
     },
     "macos_x86_64": {
-      "asset": "anvil-cli-1.6.0-x86_64-apple-darwin.tar.gz",
+      "asset": "anvil-cli-1.7.0-x86_64-apple-darwin.tar.gz",
       "attested": true,
       "checksum_source": "SHA256SUMS",
-      "sha256": "1998fd56cf93c7659bee427848384542ea0f99aba011567b9d504a075718a69a",
-      "size": 23376772,
-      "url": "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.6.0/anvil-cli-1.6.0-x86_64-apple-darwin.tar.gz"
+      "sha256": "b231164184baf3b884c7d1f6ed7b7302d3db02ae7a9148b107381a1b82c63bf7",
+      "size": 23663859,
+      "url": "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.7.0/anvil-cli-1.7.0-x86_64-apple-darwin.tar.gz"
     }
   },
-  "commit": "d3ee7411fde8430e065e4659f7830ed160a46dc4",
+  "commit": "d8137cf0b80e1b9a4a257de8ffb30185a74524ad",
   "evidence": {
     "asset": "release-evidence.json",
-    "build_run": "https://github.com/ferrum-edge/ferrum-anvil/actions/runs/52742174009",
+    "build_run": "https://github.com/ferrum-edge/ferrum-anvil/actions/runs/53062214229",
     "targets": {
       "aarch64-apple-darwin": {
         "platform_signed": false,
@@ -47,9 +47,9 @@
   "formula": "ferrum-anvil-cli",
   "kind": "github-binary",
   "release": {
-    "id": 503914290,
-    "published_at": "2026-12-30T12:44:10Z",
-    "url": "https://github.com/ferrum-edge/ferrum-anvil/releases/tag/anvil-v1.6.0"
+    "id": 506009821,
+    "published_at": "2027-01-01T01:26:02Z",
+    "url": "https://github.com/ferrum-edge/ferrum-anvil/releases/tag/anvil-v1.7.0"
   },
   "repository": "ferrum-edge/ferrum-anvil",
   "requirements": {
@@ -57,6 +57,6 @@
       "glibc": "2.38"
     }
   },
-  "tag": "anvil-v1.6.0",
-  "version": "1.6.0"
+  "tag": "anvil-v1.7.0",
+  "version": "1.7.0"
 }
