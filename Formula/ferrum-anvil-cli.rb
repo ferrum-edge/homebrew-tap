@@ -24,12 +24,12 @@ class FerrumAnvilCli < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.6.0/anvil-cli-1.6.0-aarch64-apple-darwin.tar.gz"
-      sha256 "2d4ede985580a378014f48718cbb31b7eb74e68a596e2d0da5275b8dce018806"
+      url "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.7.0/anvil-cli-1.7.0-aarch64-apple-darwin.tar.gz"
+      sha256 "db64d25de310394a57da4edc5b858b36b8419eacf062117617feacd068146dd3"
     end
     on_intel do
-      url "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.6.0/anvil-cli-1.6.0-x86_64-apple-darwin.tar.gz"
-      sha256 "1998fd56cf93c7659bee427848384542ea0f99aba011567b9d504a075718a69a"
+      url "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.7.0/anvil-cli-1.7.0-x86_64-apple-darwin.tar.gz"
+      sha256 "b231164184baf3b884c7d1f6ed7b7302d3db02ae7a9148b107381a1b82c63bf7"
     end
   end
 
@@ -40,12 +40,12 @@ class FerrumAnvilCli < Formula
     depends_on arch: :x86_64
 
     on_intel do
-      url "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.6.0/anvil-cli-1.6.0-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "5058fc18eef2bee71133e93cfd01c1bdcfa1a9b336b3e35639a757ccba5e829e"
+      url "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.7.0/anvil-cli-1.7.0-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "7bdee5c242d63043b13a98ef224180efd599445f00b5ac9ef954e7324adfccf7"
     end
     on_arm do
-      url "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.6.0/anvil-cli-1.6.0-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "5058fc18eef2bee71133e93cfd01c1bdcfa1a9b336b3e35639a757ccba5e829e"
+      url "https://github.com/ferrum-edge/ferrum-anvil/releases/download/anvil-v1.7.0/anvil-cli-1.7.0-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "7bdee5c242d63043b13a98ef224180efd599445f00b5ac9ef954e7324adfccf7"
     end
   end
 
