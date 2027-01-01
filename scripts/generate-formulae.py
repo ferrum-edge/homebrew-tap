@@ -5,8 +5,9 @@ Rendering is deterministic: the same lock and template always give the same
 bytes, so CI can run `--check` to prove the committed formulae were generated
 from the committed locks and nobody hand-edited them.
 
-Placeholders are `{{dotted.path}}` lookups into the lock file plus three
-computed values: `generated_notice`, `bottle_block` and `resource_blocks`.
+Placeholders are `{{dotted.path}}` lookups into the lock file plus computed
+values: `generated_notice`, `bottle_block`, `resource_blocks` and, for Ferrum
+Anvil, `license_id`, `license_files` and `license_caveat`.
 An unknown placeholder, an unresolved value or a malformed checksum is an
 error; nothing is written in that case.
 """
@@ -40,6 +41,33 @@ PLACEHOLDER = re.compile(r"\{\{([a-z0-9_.]+)\}\}")
 RELOCATABLE_CELLARS = ("any", "any_skip_relocation")
 CELLAR_PATH = re.compile(r"^/[A-Za-z0-9._/-]+\Z")
 BOTTLE_TAG = re.compile(r"^(arm64_|)(tahoe|sequoia|sonoma|ventura|monterey|big_sur)\Z|^(x86_64|arm64)_linux\Z")
+
+
+# Ferrum Anvil changed its license after this release. The formula states the license of the release
+# it installs, so a lock at or before this version keeps the PolyForm terms and both license files.
+ANVIL_FORMULAE = ("ferrum-anvil-cli", "ferrum-anvil-desktop")
+ANVIL_LAST_POLYFORM = (1, 7, 0)
+
+
+def license_values(lock: dict[str, Any]) -> dict[str, str]:
+    """The license placeholders of the Anvil formulae; none for the other products."""
+    if lock["formula"] not in ANVIL_FORMULAE:
+        return {}
+    if parse_version(lock["version"]) <= ANVIL_LAST_POLYFORM:
+        return {
+            "license_id": "PolyForm-Noncommercial-1.0.0",
+            "license_files": '"LICENSE", "LICENSE-COMMERCIAL.md"',
+            "license_caveat": (
+                "      Ferrum Anvil is licensed under PolyForm Noncommercial 1.0.0. Commercial use\n"
+                "      requires a separate license from Ferrum Edge LLC: see\n"
+                "        #{opt_prefix}/LICENSE-COMMERCIAL.md"
+            ),
+        }
+    return {
+        "license_id": "Apache-2.0",
+        "license_files": '"LICENSE"',
+        "license_caveat": "      Ferrum Anvil is licensed under the Apache License 2.0.",
+    }
 
 
 def notice(formula: str) -> str:
@@ -138,6 +166,7 @@ def render(formula: str, lock: dict[str, Any]) -> str:
         "generated_notice": notice(formula),
         "bottle_block": bottle_block(lock),
         "resource_blocks": resource_blocks(lock),
+        **license_values(lock),
     }
 
     def substitute(match: re.Match[str]) -> str:

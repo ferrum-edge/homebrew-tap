@@ -4,7 +4,7 @@ class FerrumAnvilDesktop < Formula
   homepage "https://ferrumedge.com/anvil.html"
   url "{{source.url}}"
   sha256 "{{source.sha256}}"
-  license "PolyForm-Noncommercial-1.0.0"
+  license "{{license_id}}"
 
   livecheck do
     url "https://github.com/ferrum-edge/ferrum-anvil"
@@ -66,7 +66,7 @@ class FerrumAnvilDesktop < Formula
     system "codesign", "--verify", "--strict", "--verbose=2", app
 
     prefix.install app
-    prefix.install "LICENSE", "LICENSE-COMMERCIAL.md"
+    prefix.install {{license_files}}
     doc.install "THIRD_PARTY_LICENSES.md"
 
     (bin/"ferrum-anvil-desktop").write <<~SH
@@ -93,9 +93,7 @@ class FerrumAnvilDesktop < Formula
       ~/Library/Application Support/Ferrum Anvil and are not removed by
       `brew uninstall`.
 
-      Ferrum Anvil is licensed under PolyForm Noncommercial 1.0.0. Commercial use
-      requires a separate license from Ferrum Edge LLC: see
-        #{opt_prefix}/LICENSE-COMMERCIAL.md
+{{license_caveat}}
     EOS
   end
 
