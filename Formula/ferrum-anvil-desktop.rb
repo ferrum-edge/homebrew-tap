@@ -3,8 +3,8 @@
 class FerrumAnvilDesktop < Formula
   desc "Local-first API and network testing desktop app for Ferrum Edge"
   homepage "https://ferrumedge.com/anvil.html"
-  url "https://github.com/ferrum-edge/ferrum-anvil/archive/refs/tags/anvil-v1.6.0.tar.gz"
-  sha256 "f1884a8500c4220ce9f0979279ee7c6e4b5fba64af76210e97cc11540e39aa58"
+  url "https://github.com/ferrum-edge/ferrum-anvil/archive/refs/tags/anvil-v1.7.0.tar.gz"
+  sha256 "090831c96c43170842516265f5323e767eabe6fe6c00352c727be5a5a6e67df1"
   license "PolyForm-Noncommercial-1.0.0"
 
   livecheck do
