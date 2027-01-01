@@ -1,8 +1,8 @@
 {
-  "commit": "d3ee7411fde8430e065e4659f7830ed160a46dc4",
+  "commit": "d8137cf0b80e1b9a4a257de8ffb30185a74524ad",
   "evidence": {
     "asset": "release-evidence.json",
-    "build_run": "https://github.com/ferrum-edge/ferrum-anvil/actions/runs/52742174009",
+    "build_run": "https://github.com/ferrum-edge/ferrum-anvil/actions/runs/53062214229",
     "targets": {
       "aarch64-apple-darwin": {
         "platform_signed": false,
@@ -17,9 +17,9 @@
   "formula": "ferrum-anvil-desktop",
   "kind": "github-source",
   "release": {
-    "id": 503914290,
-    "published_at": "2026-12-30T12:44:10Z",
-    "url": "https://github.com/ferrum-edge/ferrum-anvil/releases/tag/anvil-v1.6.0"
+    "id": 506009821,
+    "published_at": "2027-01-01T01:26:02Z",
+    "url": "https://github.com/ferrum-edge/ferrum-anvil/releases/tag/anvil-v1.7.0"
   },
   "repository": "ferrum-edge/ferrum-anvil",
   "resources": [
@@ -39,10 +39,10 @@
     }
   ],
   "source": {
-    "sha256": "f1884a8500c4220ce9f0979279ee7c6e4b5fba64af76210e97cc11540e39aa58",
-    "size": 11551447,
-    "url": "https://github.com/ferrum-edge/ferrum-anvil/archive/refs/tags/anvil-v1.6.0.tar.gz"
+    "sha256": "090831c96c43170842516265f5323e767eabe6fe6c00352c727be5a5a6e67df1",
+    "size": 12175944,
+    "url": "https://github.com/ferrum-edge/ferrum-anvil/archive/refs/tags/anvil-v1.7.0.tar.gz"
   },
-  "tag": "anvil-v1.6.0",
-  "version": "1.6.0"
+  "tag": "anvil-v1.7.0",
+  "version": "1.7.0"
 }
