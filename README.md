@@ -157,7 +157,7 @@ not currently hold an Apple Developer ID. Binaries carry ad-hoc signatures only.
 
 ## Licensing
 
-This tap and the Ferrum Edge products are licensed under the
+This tap and the products it distributes are licensed under the
 [PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use requires a separate commercial
 license from Ferrum Edge LLC ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). Ferrum Anvil is the
 exception: releases after 1.7.0 are licensed under the
